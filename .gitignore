@@ -1,0 +1,15 @@
+# dependencies
+/node_modules
+
+# Next.js build output
+/.next
+/out
+/.netlify
+/output/pdf/archive/
+
+# local tooling and OS files
+*.tsbuildinfo
+.DS_Store
+*.log
+.env*
+!.env.example

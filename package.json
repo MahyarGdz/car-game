@@ -1,0 +1,30 @@
+{
+  "name": "pist-e-kaj",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "test": "tsx --test src/game/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "crashcat": "^0.0.5",
+    "next": "16.4.2",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "three": "0.186.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "0.186.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "16.4.2",
+    "tsx": "^4.20.0",
+    "typescript": "^5.0.0"
+  }
+}
