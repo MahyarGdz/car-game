@@ -1,6 +1,9 @@
 import type { KartId } from '../racing/KartRoster.ts';
 import {
+  MAX_ROOM_DEPARTURES,
   MAX_ROOM_MESSAGE_SIZE,
+  PLAYER_SLOTS,
+  RACE_PLACES,
   ROOM_CODE_PATTERN,
   parseClientMessage,
   type CourseId,
@@ -8,6 +11,7 @@ import {
   type RaceResult,
   type RoomCloseReason,
   type RoomErrorCode,
+  type RoomIdentity,
   type RoomPlayer,
   type RoomSnapshot,
   type ServerMessage,
@@ -45,9 +49,11 @@ type Room = {
   course: CourseId;
   phase: RoomSnapshot['phase'];
   players: Player[];
+  departures: RoomIdentity[];
   startAt: number | null;
   results: RaceResult[];
   timer: ReturnType<typeof setTimeout> | null;
+  updateRevision: number;
 };
 
 type RoomAuthorityOptions = {
@@ -64,6 +70,10 @@ export function generateRoomCode(): string {
 
 function now(): number {
   return Math.floor(performance.timeOrigin + performance.now());
+}
+
+function identity({ slot, kart, name }: RoomIdentity): RoomIdentity {
+  return name === undefined ? { slot, kart } : { slot, kart, name };
 }
 
 export function createRoomAuthority({
@@ -95,7 +105,8 @@ export function createRoomAuthority({
       code: room.code,
       course: room.course,
       phase: room.phase,
-      players: room.players.map(({ slot, kart, ready }) => ({ slot, kart, ready })),
+      players: room.players.map((player) => ({ ...identity(player), ready: player.ready })),
+      departures: room.departures.slice(),
       startAt: room.startAt,
       serverNow: now(),
       results: room.results.slice(),
@@ -103,8 +114,11 @@ export function createRoomAuthority({
   }
 
   function update(room: Room, except?: Peer): void {
+    const revision = ++room.updateRevision;
     const message = { type: 'room', room: snapshot(room) } as const;
     for (const { peer } of room.players) {
+      // Local transports can send a new command while handling a snapshot.
+      if (revision !== room.updateRevision) return;
       if (peer !== except && peer.member?.room === room) send(peer, message);
     }
   }
@@ -128,6 +142,18 @@ export function createRoomAuthority({
     setRoomTimer(room, delay, () => closeRoom(room, 'expired'));
   }
 
+  function hasFinished(room: Room, slot: PlayerSlot): boolean {
+    return room.results.some((result) => result.slot === slot);
+  }
+
+  function updateStandings(room: Room): void {
+    if (room.phase === 'racing' && room.players.every(({ slot }) => hasFinished(room, slot))) {
+      room.phase = 'finished';
+      expireAfter(room, FINISHED_TIMEOUT_MS);
+    }
+    update(room);
+  }
+
   function leave(peer: Peer): void {
     const membership = peer.member;
     if (!membership) return;
@@ -136,12 +162,20 @@ export function createRoomAuthority({
 
     if (room.phase === 'finished') {
       if (room.players.every(({ peer }) => peer.member?.room !== room)) closeRoom(room);
-    } else if (player.slot === 'guest' && room.phase === 'lobby') {
-      room.players.pop();
-      room.players[0].ready = false;
-      update(room);
+    } else if (player.slot === 'host') {
+      closeRoom(room, 'host-left');
     } else {
-      closeRoom(room, player.slot === 'host' ? 'host-left' : 'opponent-left');
+      room.players = room.players.filter((current) => current !== player);
+      room.departures.push(identity(player));
+      if (room.departures.length > MAX_ROOM_DEPARTURES) room.departures.shift();
+      if (room.phase === 'lobby') {
+        room.players[0].ready = false;
+        update(room);
+      } else if (room.players.length < 2) {
+        closeRoom(room, 'opponent-left');
+      } else {
+        updateStandings(room);
+      }
     }
   }
 
@@ -150,23 +184,26 @@ export function createRoomAuthority({
     leave(peer);
   }
 
-  function join(peer: Peer, room: Room, slot: PlayerSlot, kart: KartId): void {
-    const player: Player = { peer, slot, kart, ready: false, lastPoseSequence: -1 };
+  function join(peer: Peer, room: Room, slot: PlayerSlot, kart: KartId, name?: string): void {
+    const player: Player = { peer, slot, kart, name, ready: false, lastPoseSequence: -1 };
     peer.member = { room, player };
     room.players.push(player);
+    room.players.sort((a, b) => PLAYER_SLOTS.indexOf(a.slot) - PLAYER_SLOTS.indexOf(b.slot));
     send(peer, { type: 'joined', slot, room: snapshot(room) });
-    if (slot === 'guest') update(room, peer);
+    if (slot !== 'host' && peer.member?.room === room) update(room, peer);
   }
 
-  function create(peer: Peer, course: CourseId, kart: KartId): void {
+  function create(peer: Peer, course: CourseId, kart: KartId, name?: string): void {
     if (rooms.size < maxRooms) {
       for (let attempt = 0; attempt < 4; attempt++) {
         const code = createRoomCode();
         if (!ROOM_CODE_PATTERN.test(code) || rooms.has(code)) continue;
-        const room: Room = { code, course, phase: 'lobby', players: [], startAt: null, results: [], timer: null };
+        const room: Room = {
+          code, course, phase: 'lobby', players: [], departures: [], startAt: null, results: [], timer: null, updateRevision: 0,
+        };
         rooms.set(code, room);
         expireAfter(room, LOBBY_TIMEOUT_MS);
-        join(peer, room, 'host', kart);
+        join(peer, room, 'host', kart, name);
         return;
       }
     }
@@ -182,8 +219,8 @@ export function createRoomAuthority({
   function start(peer: Peer, room: Room, player: Player): void {
     if (player.slot !== 'host') return error(peer, 'not-host', 'The host starts the race.');
     if (room.phase !== 'lobby') return error(peer, 'wrong-phase', 'The race has already started.');
-    if (room.players.length !== 2 || room.players.some(({ ready }) => !ready)) {
-      return error(peer, 'not-ready', 'Both drivers must be ready.');
+    if (room.players.length < 2 || room.players.some(({ ready }) => !ready)) {
+      return error(peer, 'not-ready', 'At least two drivers must join, and everyone must be ready.');
     }
 
     room.phase = 'countdown';
@@ -214,12 +251,13 @@ export function createRoomAuthority({
     }
     if (message.type === 'create' || message.type === 'join') {
       if (peer.member) return error(peer, 'already-joined', 'Leave your current room first.');
-      if (message.type === 'create') return create(peer, message.course, message.kart);
+      if (message.type === 'create') return create(peer, message.course, message.kart, message.name);
       const room = rooms.get(message.roomCode);
       if (!room) return error(peer, 'room-not-found', 'This room no longer exists.');
       if (room.phase !== 'lobby') return error(peer, 'room-unavailable', 'This race has already started.');
-      if (room.players.length === 2) return error(peer, 'room-full', 'Both seats are taken.');
-      return join(peer, room, 'guest', message.kart);
+      const slot = PLAYER_SLOTS.find((candidate) => room.players.every((player) => player.slot !== candidate));
+      if (!slot) return error(peer, 'room-full', 'All seats are taken.');
+      return join(peer, room, slot, message.kart, message.name);
     }
 
     if (!peer.member) return error(peer, 'not-in-room', 'Join a room first.');
@@ -247,21 +285,17 @@ export function createRoomAuthority({
         if (room.phase !== 'countdown' && room.phase !== 'racing') return;
         if (message.seq <= player.lastPoseSequence) return;
         player.lastPoseSequence = message.seq;
-        const opponent = room.players.find((other) => other !== player);
-        if (opponent) {
-          send(opponent.peer, { type: 'pose', slot: player.slot, seq: message.seq, pose: message.pose });
+        const pose = { type: 'pose', slot: player.slot, seq: message.seq, pose: message.pose } as const;
+        for (const opponent of room.players) {
+          if (opponent !== player && opponent.peer.member?.room === room) send(opponent.peer, pose);
         }
         return;
       }
       case 'finish':
         if (room.phase !== 'racing' || room.startAt === null) return;
-        if (room.results.some(({ slot }) => slot === player.slot)) return;
-        room.results.push({ slot: player.slot, place: room.results.length ? 2 : 1, timeMs: Math.max(0, time - room.startAt) });
-        if (room.results.length === 2) {
-          room.phase = 'finished';
-          expireAfter(room, FINISHED_TIMEOUT_MS);
-        }
-        return update(room);
+        if (hasFinished(room, player.slot)) return;
+        room.results.push({ slot: player.slot, place: RACE_PLACES[room.results.length], timeMs: Math.max(0, time - room.startAt) });
+        return updateStandings(room);
     }
   }
 

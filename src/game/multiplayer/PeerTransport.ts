@@ -1,8 +1,8 @@
 import { Peer, SerializationType, type DataConnection } from 'peerjs';
 import { createRoomAuthority, generateRoomCode, type RoomAuthority, type RoomConnection } from './authority';
-import { parseClientMessage, parseServerMessage, type ClientMessage, type ServerMessage } from './protocol';
+import { MAX_PLAYERS, parseClientMessage, parseServerMessage, type ClientMessage, type ServerMessage } from './protocol';
 
-const CHANNEL_LABEL = 'pine-circuit-room-v1';
+const CHANNEL_LABEL = 'pine-circuit-room-v2';
 const CONNECT_TIMEOUT_MS = 18_000;
 const HANDSHAKE_TIMEOUT_MS = 12_000;
 const CLOSE_TIMEOUT_MS = 1_000;
@@ -54,7 +54,7 @@ export function openPeerTransport(
   let closed = false;
   let joined = false;
   let channel: DataConnection | undefined;
-  let guestHandshake: ReturnType<typeof setTimeout> | undefined;
+  const guests = new Map<DataConnection, ReturnType<typeof setTimeout>>();
   let authority: RoomAuthority | undefined;
   let host: RoomConnection | null | undefined;
   const timeout = setTimeout(() => fail('The room did not answer. Check your connection and ask the host for a fresh invite.'), CONNECT_TIMEOUT_MS);
@@ -65,12 +65,16 @@ export function openPeerTransport(
     clearTimeout(timeout);
     host?.disconnect();
     authority?.dispose();
-    clearTimeout(guestHandshake);
     for (const release of rejected.values()) release();
-    const active = channel;
+    const active = channel ? [channel] : [...guests.keys()];
+    for (const expiry of guests.values()) clearTimeout(expiry);
+    guests.clear();
     channel = undefined;
-    if (active) closeAfterSending(active, () => peer.destroy());
-    else peer.destroy();
+    let pending = active.length;
+    if (pending === 0) peer.destroy();
+    for (const connection of active) {
+      closeAfterSending(connection, () => { if (--pending === 0) peer.destroy(); });
+    }
   }
 
   function fail(reason: string) {
@@ -102,7 +106,7 @@ export function openPeerTransport(
     rejected.set(extra, release);
     extra.on('open', () => {
       clearTimeout(expiry);
-      extra.send(JSON.stringify({ type: 'error', code: 'room-full', message: 'Both seats are taken.' } satisfies ServerMessage));
+      extra.send(JSON.stringify({ type: 'error', code: 'room-full', message: 'The starting grid is full.' } satisfies ServerMessage));
       closeAfterSending(extra, release);
     });
     extra.on('close', release);
@@ -114,35 +118,34 @@ export function openPeerTransport(
       guest.close();
       return;
     }
-    if (channel) {
+    if (guests.size >= MAX_PLAYERS - 1) {
       rejectGuest(guest);
       return;
     }
 
     const roomAuthority = authority;
-    channel = guest;
     let remote: RoomConnection | null = null;
     function release() {
-      if (channel !== guest) return;
-      clearTimeout(guestHandshake);
-      channel = undefined;
+      if (!guests.delete(guest)) return;
+      clearTimeout(expiry);
       remote?.disconnect();
       remote = null;
       guest.close();
-      if (peer.disconnected) fail('The room lost its connection to the matchmaking service.');
+      if (peer.disconnected && !guests.size) fail('The room lost its connection to the matchmaking service.');
     }
-    guestHandshake = setTimeout(release, HANDSHAKE_TIMEOUT_MS);
+    const expiry = setTimeout(release, HANDSHAKE_TIMEOUT_MS);
+    guests.set(guest, expiry);
     guest.on('close', release);
     guest.on('error', release);
     guest.on('data', (data: unknown) => {
-      if (closed || channel !== guest) return;
+      if (closed || !guests.has(guest)) return;
       if (!remote) {
         const request = typeof data === 'string' ? parseClientMessage(data) : null;
         if (request?.type !== 'join' || request.roomCode !== roomCode) {
           release();
           return;
         }
-        clearTimeout(guestHandshake);
+        clearTimeout(expiry);
         remote = roomAuthority.connect({
           send(message) {
             if (guest.open && (message.type !== 'pose' || guest.dataChannel.bufferedAmount < 8192)) guest.send(JSON.stringify(message));
@@ -180,7 +183,7 @@ export function openPeerTransport(
       joinHost(initial);
       return;
     }
-    authority = createRoomAuthority({ createRoomCode: () => roomCode, maxRooms: 1, maxConnections: 2 });
+    authority = createRoomAuthority({ createRoomCode: () => roomCode, maxRooms: 1, maxConnections: MAX_PLAYERS });
     host = authority.connect({
       // Let the authority finish sending to both players before the host UI can close the room.
       send: message => queueMicrotask(() => deliver(message)),
@@ -198,7 +201,7 @@ export function openPeerTransport(
     } else if (hosting && (type === 'webrtc' || type === 'peer-unavailable')) {
       // Incoming offers can fail independently of the host's room.
       return;
-    } else if (type !== 'network' || !channel?.open) {
+    } else if (type !== 'network' || (!channel?.open && ![...guests.keys()].some(connection => connection.open))) {
       fail('Could not reach the multiplayer matchmaking service.');
     }
   });

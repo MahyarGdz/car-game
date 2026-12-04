@@ -21,6 +21,7 @@ import { createKartModel } from './game/racing/KartModel';
 import { DEFAULT_KART_ID, KART_ROSTER, type KartId } from './game/racing/KartRoster';
 import { ColorMapGLTFLoader } from './game/racing/Loader';
 import { onlineGridPose } from './game/racing/OnlineGrid';
+import { RemoteKarts } from './game/racing/RemoteKarts';
 import { SmokeTrails } from './game/racing/Particles';
 import { buildWallColliders, createSphereBody, raceImpactSpeed } from './game/racing/Physics';
 import { buildTrack, computeSpawnPosition, computeTrackBounds, decodeCells, DEFAULT_TRACK_ID, ROAD_Y, SPEEDWAY_CELLS, SPEEDWAY_TRACK_ID, type TrackCell } from './game/racing/Track';
@@ -29,7 +30,7 @@ import { RaceScorer } from './game/racing/Scoring';
 import { DRIFT_TIERS, MAX_PLAYER_SPEED, SPEEDWAY_MAX_PLAYER_SPEED, Vehicle, type DriveInput } from './game/racing/Vehicle';
 import { LapTracker, formatRaceTime } from './game/racing/timing';
 import { mountRaceLobby } from './game/multiplayer/Lobby';
-import type { KartPose } from './game/multiplayer/protocol';
+import type { KartPose, PlayerSlot } from './game/multiplayer/protocol';
 
 type PhysicsWorld = World & { _OL_MOVING: number; _OL_STATIC: number };
 type ModelMap = Record<string, THREE.Object3D>;
@@ -90,6 +91,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     <main class="game-shell">
       <div id="scene" role="img" tabindex="-1" aria-label="Chase camera following a racing kart through the woodland circuit"></div>
       <div class="impact-cue" aria-hidden="true"></div>
+      <button id="sound-toggle" type="button" class="sound-toggle garage-action" aria-label="Mute game audio" aria-pressed="false">Sound on</button>
       <header class="hud">
         <div class="race-mark"><strong>${courseTitle}</strong><span>${courseKicker}</span></div>
         <div class="readouts"><div class="readout"><span>LAP</span><strong id="lap">1</strong></div><div class="readout"><span>TIME</span><strong id="race-time">0:00.00</strong></div><div class="readout best-readout"><span>BEST</span><strong id="best-time">0:00.00</strong></div></div>
@@ -186,23 +188,44 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   let animationFrame = 0;
   let disposeRuntime: (() => void) | null = null;
   let gameAudio: GameAudio | null = null;
+  const soundToggle = get<HTMLButtonElement>('#sound-toggle');
+  const soundKey = 'pine-circuit.muted';
+  let muted = false;
+  try { muted = localStorage.getItem(soundKey) === 'true'; } catch { /* Storage is optional. */ }
+  const updateSound = () => {
+    soundToggle.textContent = muted ? 'Sound off' : 'Sound on';
+    soundToggle.setAttribute('aria-pressed', String(muted));
+    gameAudio?.setMuted(muted);
+  };
+  updateSound();
+  soundToggle.addEventListener('click', event => {
+    muted = !muted;
+    try { localStorage.setItem(soundKey, String(muted)); } catch { /* Keep the choice for this session. */ }
+    updateSound();
+    if (event.detail && !paused) sceneHost.focus({ preventScroll: true });
+  }, options);
   let resetRun: (() => void) | null = null;
   let updateKart: ((id: KartId) => void) | null = null;
   let probeGrid: LightProbeGridWebGL | null = null;
   let online = false;
-  let rivalHasFinished = false;
-  let beginOnline: ((slot: 0 | 1, opponentKart: KartId, startsAt: number) => void) | null = null;
-  let applyRemotePose: ((pose: KartPose) => void) | null = null;
+  const finishedRivals = new Set<PlayerSlot>();
+  let beginOnline: ((slot: PlayerSlot, opponents: { slot: PlayerSlot; kart: KartId }[], startsAt: number) => void) | null = null;
+  let applyRemotePose: ((slot: PlayerSlot, pose: KartPose) => void) | null = null;
+  let removeRival: ((slot: PlayerSlot) => void) | null = null;
   let clearOnline: (() => void) | null = null;
   const lobby = mountRaceLobby({
     app, course: speedway ? 'speedway' : 'forest', customMap: Boolean(encodedMap),
     getKart: () => selectedKart,
-    begin: ({ slot, opponentKart, startsAt }) => beginOnline?.(slot, opponentKart, startsAt),
-    remotePose: (pose) => applyRemotePose?.(pose),
-    rivalFinished: () => {
-      rivalHasFinished = true;
-      onlineCountdown.textContent = 'RIVAL FINISHED · COMPLETE YOUR LAP';
-      onlineCountdown.hidden = false;
+    begin: ({ slot, opponents, startsAt }) => beginOnline?.(slot, opponents, startsAt),
+    remotePose: (slot, pose) => applyRemotePose?.(slot, pose),
+    removeRival: (slot) => removeRival?.(slot),
+    rivalFinished: (slot) => {
+      finishedRivals.add(slot);
+      if (!paused) {
+        const count = finishedRivals.size;
+        onlineCountdown.textContent = `${count} RIVAL${count === 1 ? '' : 'S'} FINISHED · COMPLETE YOUR LAP`;
+        onlineCountdown.hidden = false;
+      }
     },
     stopRace: () => { paused = true; gameAudio?.setPaused(true); onlineCountdown.hidden = true; },
     returnToGarage: () => {
@@ -442,6 +465,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
       }
     };
     const audio = new GameAudio();
+    audio.setMuted(muted);
     audio.init(camera, vehicleGroup);
     audio.setPaused(true);
     audio.setKart(selectedKart);
@@ -465,53 +489,32 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     let onlineFinished = false;
     let onlineFinishElapsed = 0;
     let lastPoseSent = 0;
-    let remote: THREE.Group | null = null;
-    let remoteTarget: KartPose | null = null;
-    let remoteSteer = 0;
-    let remoteWheels: THREE.Object3D[] = [];
-    let remotePivots: THREE.Group[] = [];
-    const removeRemote = () => {
-      if (remote) { scene.remove(remote); disposeObject(remote); remote = null; }
-      remoteTarget = null; remoteWheels = []; remotePivots = [];
-    };
+    const rivals = new RemoteKarts(scene, disposeObject);
+    removeRival = (slot) => rivals.remove(slot);
     const courseMode = get<HTMLElement>('.race-mark span');
-    const remotePosition = new THREE.Vector3();
     const networkHeading = new THREE.Vector3();
-    const previousRemotePosition = new THREE.Vector3();
     clearOnline = () => {
       onlineFinished = false;
+      finishedRivals.clear();
       courseMode.textContent = courseKicker;
-      removeRemote(); onlineCountdown.hidden = true;
+      rivals.clear(); onlineCountdown.hidden = true;
       vehicle.respawnPoint = soloSpawn;
     };
-    beginOnline = (slot, opponentKart, startsAt) => {
-      removeRemote();
-      rivalHasFinished = false;
+    beginOnline = (slot, opponents, startsAt) => {
+      rivals.clear();
+      finishedRivals.clear();
       online = true; onlineFinished = false; onlineStart = startsAt; lastPoseSent = 0;
       onlineCountdown.textContent = '';
       vehicle.respawnPoint = { position: onlineGridPose(spawn, slot), heading: spawn.angle };
       restartAtGrid();
-      courseMode.textContent = 'HEAD-TO-HEAD · ONE LAP';
-      remote = new THREE.Group();
-      const remoteModel = createKartModel(undefined, opponentKart);
-      remote.add(remoteModel);
-      remoteModel.traverse((object) => { if (object.name.startsWith('wheel-')) remoteWheels.push(object); });
-      for (const wheel of remoteWheels.filter((object) => object.name.includes('front'))) {
-        if (!wheel.parent) continue;
-        const pivot = new THREE.Group(); pivot.position.copy(wheel.position); wheel.parent.add(pivot);
-        wheel.position.set(0, 0, 0); pivot.add(wheel); remotePivots.push(pivot);
-      }
-      const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.23), new THREE.MeshBasicMaterial({ color: 0x7cead4 }));
-      marker.position.y = 2.15; remote.add(marker);
-      const remoteGrid = onlineGridPose(spawn, slot === 0 ? 1 : 0);
-      remote.position.set(remoteGrid[0], remoteGrid[1] - 0.5, remoteGrid[2]);
-      remote.rotation.y = spawn.angle; scene.add(remote);
+      courseMode.textContent = 'ONLINE RACE · ONE LAP';
+      for (const opponent of opponents) rivals.add(opponent.slot, opponent.kart, spawn);
       input.clear(); touchControls.clear(); touchPointers.clear();
       paused = false; inGarage = false; overlay.hidden = true; gameAudio?.setPaused(false);
       pause.textContent = '×'; pause.setAttribute('aria-label', 'Leave online race');
       lobby.setGarage(false); sceneHost.focus({ preventScroll: true });
     };
-    applyRemotePose = (pose) => { remoteTarget = pose; };
+    applyRemotePose = (slot, pose) => rivals.setPose(slot, pose);
 
     const restartAtGrid = () => {
       vehicle.reset();
@@ -555,21 +558,9 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
         if (remaining > 0) {
           onlineCountdown.hidden = false;
           onlineCountdown.textContent = String(remaining);
-        } else if (!rivalHasFinished) onlineCountdown.hidden = true;
+        } else if (finishedRivals.size === 0) onlineCountdown.hidden = true;
       }
-      if (remote && remoteTarget) {
-        const blend = 1 - Math.exp(-delta * 12);
-        const target = remotePosition.set(remoteTarget.x, remoteTarget.y, remoteTarget.z);
-        const before = previousRemotePosition.copy(remote.position);
-        if (remote.position.distanceToSquared(target) > 400) remote.position.copy(target);
-        else remote.position.lerp(target, blend);
-        const distance = Math.min(5, remote.position.distanceTo(before));
-        const angle = Math.atan2(Math.sin(remoteTarget.yaw - remote.rotation.y), Math.cos(remoteTarget.yaw - remote.rotation.y));
-        remote.rotation.y += angle * blend;
-        remoteSteer = THREE.MathUtils.lerp(remoteSteer, remoteTarget.steer, blend);
-        remotePivots.forEach((pivot) => { pivot.rotation.y = -remoteSteer * 0.45; });
-        remoteWheels.forEach((wheel) => { wheel.rotation.x += distance / 0.21; });
-      }
+      rivals.update(now);
       if (!paused && !waitingForStart) {
         const touchNitro = touchControls.has('nitro');
         const braking = touchControls.has('brake') || input.has('KeyS') || input.has('ArrowDown');
@@ -610,7 +601,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
             if (online && !onlineFinished) {
               onlineFinishElapsed = Math.max(0, (now - onlineStart) / 1000);
               onlineFinished = true; paused = true; audio.setPaused(true);
-              onlineCountdown.textContent = 'FINISHED · WAITING FOR RIVAL'; onlineCountdown.hidden = false;
+              onlineCountdown.textContent = 'FINISHED · WAITING FOR OTHER RACERS'; onlineCountdown.hidden = false;
               lobby.complete();
             }
             const lapTime = lapTracker.last!;
@@ -623,10 +614,10 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
           }
           if (onlineFinished) { accumulator = 0; break; }
         }
-        if (online && now - lastPoseSent >= 1000 / 15) {
+        if (online && now - lastPoseSent >= 1000 / 20) {
           lastPoseSent = now;
           vehicleGroup.getWorldDirection(networkHeading);
-          lobby.sendPose({ x: vehicleGroup.position.x, y: vehicleGroup.position.y, z: vehicleGroup.position.z, yaw: Math.atan2(networkHeading.x, networkHeading.z), steer: controls.x });
+          lobby.sendPose({ x: vehicleGroup.position.x, y: vehicleGroup.position.y, z: vehicleGroup.position.z, yaw: Math.atan2(networkHeading.x, networkHeading.z), steer: controls.x, sampleTime: now });
         }
         const strength = THREE.MathUtils.clamp((impactSpeed - IMPACT_MIN_SPEED) / (IMPACT_FULL_SPEED - IMPACT_MIN_SPEED), 0, 1);
         if (strength > 0) audio.playImpact(strength);

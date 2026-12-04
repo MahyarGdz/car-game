@@ -75,21 +75,20 @@ function correlation(samples: Float32Array, delay: number): number {
   return repeated / energy;
 }
 
-test('kart exhaust has one firing per four-stroke cycle and quiets when coasting', async () => {
+test('Pine keeps four firings per two revolutions and quiets when coasting', async () => {
   const { EngineCore } = await import(engineModule) as { EngineCore: new (sampleRate: number) => EngineVoice };
   const steady = (rpm: number, load: number) => render(new EngineCore(SAMPLE_RATE), rpm, load, 0, 400).subarray(12800);
   const idle = steady(1200, 0);
   const full = steady(6000, 1);
   const coast = steady(6000, 0);
-  const idleFiringPeriod = SAMPLE_RATE * 120 / 1200;
-  const fullFiringPeriod = SAMPLE_RATE * 120 / 6000;
+  const idleFiringPeriod = SAMPLE_RATE * 30 / 1200;
+  const fullFiringPeriod = SAMPLE_RATE * 30 / 6000;
   assert.ok(correlation(idle, idleFiringPeriod) > 0.9);
   assert.ok(correlation(idle, idleFiringPeriod / 2) < 0.25);
   assert.ok(correlation(full, fullFiringPeriod) > 0.9);
-  assert.ok(rms(idle) > 0.02 && rms(idle) < rms(full) * 0.35);
+  assert.ok(rms(idle) > 0.01 && rms(idle) < rms(full) * 0.35);
   assert.ok(rms(coast) < rms(full) * 0.4);
   assert.ok(full.every((value) => Math.abs(value) < 0.85));
-  assert.ok(rms(full.map((value, index) => value - (full[index - 1] ?? value))) < 0.02);
 });
 
 test('nitro adds bounded airflow and fades back to the same exhaust after release', async () => {
@@ -99,9 +98,9 @@ test('nitro adds bounded airflow and fades back to the same exhaust after releas
   const nitro = render(boosted, 6000, 1, 1, 350).subarray(12800);
   const normal = render(bare, 6000, 1, 0, 350).subarray(12800);
   const air = nitro.map((value, index) => value - normal[index]);
-  assert.ok(rms(air) > 0.02 && rms(air) < rms(normal) * 0.25);
+  assert.ok(rms(air) > 0.008 && rms(air) < rms(normal) * 0.25);
   assert.ok(nitro.every((value) => Math.abs(value) < 0.85));
-  assert.ok(rms(air.map((value, index) => value - (air[index - 1] ?? value))) < 0.025);
+  assert.ok(rms(air.map((value, index) => value - (air[index - 1] ?? value))) < 0.004);
 
   const letGo = render(boosted, 6000, 1, 0, 270).subarray(25000);
   const stillBare = render(bare, 6000, 1, 0, 270).subarray(25000);
@@ -115,10 +114,23 @@ test('kart engines keep distinct firing rhythms at the same RPM', async () => {
   const ember = steady(1);
   const glacier = steady(2);
   const twoTurns = SAMPLE_RATE * 120 / 1200;
-  assert.ok(correlation(pine, twoTurns / 2) < 0.25, 'Pine fires once every two turns');
-  assert.ok(correlation(ember, twoTurns * 0.375) > 0.35, 'Ember sends a close pair of pulses before the longer gap');
-  assert.ok(correlation(ember, twoTurns / 2) < 0.25, 'Ember keeps an uneven rhythm');
-  assert.ok(correlation(glacier, twoTurns / 2) > 0.9, 'Glacier fires every turn');
+  assert.ok(correlation(pine, twoTurns / 4) > 0.9, 'Pine has four even firings');
+  assert.ok(correlation(ember, twoTurns / 2) > 0.9, 'Ember repeats a three-pulse pattern each turn');
+  assert.ok(correlation(ember, Math.round(twoTurns / 6)) < 0.5, 'Ember does not fire at even intervals');
+  assert.ok(correlation(glacier, twoTurns / 3) > 0.9, 'Glacier has three even firings');
+  assert.ok(correlation(glacier, twoTurns / 2) < 0.5, 'Glacier is distinct from Ember');
+});
+
+test('sustained loaded engines retain an audible body with soft transients', async () => {
+  const { EngineCore } = await import(engineModule) as { EngineCore: new (sampleRate: number) => EngineVoice };
+  for (const kart of [0, 1, 2]) {
+    for (const rpm of [3800, 6000, 6700]) {
+      const steady = render(new EngineCore(SAMPLE_RATE), rpm, 1, 0, 400, kart).subarray(16000);
+      const transient = steady.map((value, index) => value - (steady[index - 1] ?? value));
+      assert.ok(rms(steady) > 0.045 && rms(steady) < 0.21, `Kart ${kart} at ${rpm} RPM stays at a moderate level`);
+      assert.ok(rms(transient) < 0.006, `Kart ${kart} at ${rpm} RPM avoids sharp edges`);
+    }
+  }
 });
 
 test('changing kart voice while running blends smoothly into the new rhythm', async () => {
@@ -128,5 +140,5 @@ test('changing kart voice while running blends smoothly into the new rhythm', as
   const after = render(core, 5500, 0.82, 0, 400, 2);
   assert.ok(Math.abs(before[before.length - 1] - after[0]) < 0.06, 'Selection must avoid an audible click');
   assert.ok(after.every((value) => Math.abs(value) < 0.85));
-  assert.ok(correlation(after.subarray(16000), Math.round(SAMPLE_RATE * 60 / 5500)) > 0.9);
+  assert.ok(correlation(after.subarray(16000), Math.round(SAMPLE_RATE * 40 / 5500)) > 0.9);
 });

@@ -6,7 +6,7 @@ import { RPM_IDLE, RPM_MAX } from './Transmission';
 type Sample = { sound: THREE.PositionalAudio; tone: BiquadFilterNode };
 type Engine = { sound: THREE.PositionalAudio; node: AudioWorkletNode; gain: GainNode; rpm?: AudioParam; load?: AudioParam; nitro?: AudioParam; kart?: AudioParam };
 type Impact = { buffer: AudioBuffer; gain: GainNode; source: AudioBufferSourceNode | null };
-const ENGINE_LEVEL = 0.36;
+const ENGINE_LEVEL = 0.30;
 // Indices match the worklet's Pine, Ember and Glacier voices.
 const ENGINE_VOICE: Record<KartId, number> = { pine: 0, ember: 1, glacier: 2 };
 
@@ -37,12 +37,14 @@ export class GameAudio {
   private engine: Engine | null = null;
   private impact: Impact | null = null;
   private kart: KartId = 'pine';
+  private muted = false;
   private unlocked = false;
   private paused = false;
   private disposed = false;
 
   init(camera: THREE.Camera, target: THREE.Object3D): void {
     this.listener = new THREE.AudioListener(); camera.add(this.listener); this.target = target;
+    this.listener.gain.gain.value = this.muted ? 0 : 1;
     const context = this.listener.context;
     const unlock = () => { if (this.unlocked) return; this.unlocked = true; void context.resume(); this.startSkid(); };
     window.addEventListener('keydown', unlock, { signal: this.controller.signal }); window.addEventListener('pointerdown', unlock, { signal: this.controller.signal });
@@ -90,6 +92,24 @@ export class GameAudio {
     if (this.listener) this.engine?.kart?.setValueAtTime(ENGINE_VOICE[kart], this.listener.context.currentTime);
   }
 
+  setMuted(muted: boolean): void {
+    if (this.muted === muted) return;
+    this.muted = muted;
+    if (!this.listener) return;
+
+    const { state, currentTime } = this.listener.context;
+    const volume = this.listener.gain.gain;
+    const currentVolume = volume.value;
+    const targetVolume = muted ? 0 : 1;
+    volume.cancelScheduledValues(currentTime);
+    if (!this.unlocked || state !== 'running') {
+      volume.setValueAtTime(targetVolume, currentTime);
+      return;
+    }
+    volume.setValueAtTime(currentVolume, currentTime);
+    volume.linearRampToValueAtTime(targetVolume, currentTime + 0.018);
+  }
+
   update(_delta: number, engineRpm: number, engineLoad: number, drift: number, nitroThrust = 0): void {
     if (!this.listener || this.paused) return;
     const now = this.listener.context.currentTime;
@@ -115,7 +135,7 @@ export class GameAudio {
 
   /** Plays a brief player collision sound, scaled by a 0–1 contact strength. */
   playImpact(strength: number): void {
-    if (!this.listener || !this.unlocked || this.disposed || strength <= 0) return;
+    if (!this.listener || !this.unlocked || this.muted || this.disposed || strength <= 0) return;
     const context = this.listener.context;
     if (context.state !== 'running') return;
     const impact = this.impact ??= createImpact(context, this.listener.getInput());

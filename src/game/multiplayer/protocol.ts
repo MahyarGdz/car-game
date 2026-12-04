@@ -3,9 +3,14 @@ import { KART_ROSTER, type KartId } from '../racing/KartRoster.ts';
 export const ROOM_CODE_PATTERN = /^[A-Za-z0-9_-]{12}$/;
 export const ROOM_SOCKET_PATH = '/ws';
 export const MAX_ROOM_MESSAGE_SIZE = 2_048;
+export const PLAYER_SLOTS = ['host', 'guest', 'guest2', 'guest3'] as const;
+export const MAX_PLAYERS = PLAYER_SLOTS.length;
+export const RACE_PLACES = [1, 2, 3, 4] as const;
+export const MAX_PLAYER_NAME_LENGTH = 20;
+export const MAX_ROOM_DEPARTURES = 4;
 
 export type CourseId = 'forest' | 'speedway';
-export type PlayerSlot = 'host' | 'guest';
+export type PlayerSlot = (typeof PLAYER_SLOTS)[number];
 
 export type KartPose = {
   x: number;
@@ -13,24 +18,27 @@ export type KartPose = {
   z: number;
   yaw: number;
   steer: number;
+  sampleTime: number;
 };
 
-export type RoomPlayer = { slot: PlayerSlot; kart: KartId; ready: boolean };
-export type RaceResult = { slot: PlayerSlot; place: 1 | 2; timeMs: number };
+export type RoomIdentity = { slot: PlayerSlot; kart: KartId; name?: string };
+export type RoomPlayer = RoomIdentity & { ready: boolean };
+export type RaceResult = { slot: PlayerSlot; place: (typeof RACE_PLACES)[number]; timeMs: number };
 
 export type RoomSnapshot = {
   code: string;
   course: CourseId;
   phase: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: RoomPlayer[];
+  departures: RoomIdentity[];
   startAt: number | null;
   serverNow: number;
   results: RaceResult[];
 };
 
 export type ClientMessage =
-  | { type: 'create'; course: CourseId; kart: KartId }
-  | { type: 'join'; roomCode: string; kart: KartId }
+  | { type: 'create'; course: CourseId; kart: KartId; name?: string }
+  | { type: 'join'; roomCode: string; kart: KartId; name?: string }
   | { type: 'ready'; ready: boolean }
   | { type: 'kart'; kart: KartId }
   | { type: 'start' }
@@ -69,9 +77,9 @@ function within(value: unknown, limit: number): value is number {
 
 function parsePose(value: unknown): KartPose | null {
   if (!isRecord(value)) return null;
-  const { x, y, z, yaw, steer } = value;
-  if (!within(x, 10_000) || !within(y, 10_000) || !within(z, 10_000) || !within(yaw, 10_000) || !within(steer, 1)) return null;
-  return { x, y, z, yaw, steer };
+  const { x, y, z, yaw, steer, sampleTime } = value;
+  if (!within(x, 10_000) || !within(y, 10_000) || !within(z, 10_000) || !within(yaw, 10_000) || !within(steer, 1) || !isTime(sampleTime)) return null;
+  return { x, y, z, yaw, steer, sampleTime };
 }
 
 function parseRecord(raw: string): Record<string, unknown> | null {
@@ -85,16 +93,24 @@ function parseRecord(raw: string): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
+export function normalizePlayerName(name: string): string {
+  return Array.from(name.trim()).slice(0, MAX_PLAYER_NAME_LENGTH).join('').trimEnd();
+}
+
 export function parseClientMessage(raw: string): ClientMessage | null {
   const value = parseRecord(raw);
   if (!value) return null;
 
-  const { type, kart, course, roomCode, ready, seq, sentAt } = value;
+  const { type, kart, course, roomCode, ready, seq, sentAt, name } = value;
   switch (type) {
     case 'create':
-      return (course === 'forest' || course === 'speedway') && isKartId(kart) ? { type, course, kart } : null;
-    case 'join':
-      return typeof roomCode === 'string' && ROOM_CODE_PATTERN.test(roomCode) && isKartId(kart) ? { type, roomCode, kart } : null;
+    case 'join': {
+      if (!isKartId(kart) || (name !== undefined && typeof name !== 'string')) return null;
+      const selectedName = typeof name === 'string' ? normalizePlayerName(name) : '';
+      const identity = selectedName ? { kart, name: selectedName } : { kart };
+      if (type === 'create') return course === 'forest' || course === 'speedway' ? { type, course, ...identity } : null;
+      return typeof roomCode === 'string' && ROOM_CODE_PATTERN.test(roomCode) ? { type, roomCode, ...identity } : null;
+    }
     case 'ready':
       return typeof ready === 'boolean' ? { type, ready } : null;
     case 'kart':
@@ -116,24 +132,36 @@ export function parseClientMessage(raw: string): ClientMessage | null {
 }
 
 function isSlot(value: unknown): value is PlayerSlot {
-  return value === 'host' || value === 'guest';
+  return PLAYER_SLOTS.some((slot) => slot === value);
 }
 
 function isTime(value: unknown): value is number {
   return within(value, Number.MAX_SAFE_INTEGER) && value >= 0;
 }
 
+function isRoomIdentity(value: unknown): value is RoomIdentity {
+  return isRecord(value) && isSlot(value.slot) && isKartId(value.kart) &&
+    (value.name === undefined || (typeof value.name === 'string' && value.name.length > 0 && normalizePlayerName(value.name) === value.name));
+}
+
+function isRoomPlayer(value: unknown): value is RoomPlayer {
+  return isRecord(value) && typeof value.ready === 'boolean' && isRoomIdentity(value);
+}
+
 function isRoom(value: unknown): value is RoomSnapshot {
   if (!isRecord(value)) return false;
-  const { code, course, phase, players, startAt, serverNow, results } = value;
+  const { code, course, phase, players, departures, startAt, serverNow, results } = value;
   return typeof code === 'string' && ROOM_CODE_PATTERN.test(code) &&
     (course === 'forest' || course === 'speedway') &&
     (phase === 'lobby' || phase === 'countdown' || phase === 'racing' || phase === 'finished') &&
-    Array.isArray(players) && players.length <= 2 &&
-    players.every(player => isRecord(player) && isSlot(player.slot) && isKartId(player.kart) && typeof player.ready === 'boolean') &&
+    Array.isArray(players) && players.length >= 1 && players.length <= MAX_PLAYERS &&
+    players.every(isRoomPlayer) &&
+    new Set(players.map(({ slot }) => slot)).size === players.length &&
+    Array.isArray(departures) && departures.length <= MAX_ROOM_DEPARTURES && departures.every(isRoomIdentity) &&
     (startAt === null || isTime(startAt)) && isTime(serverNow) &&
-    Array.isArray(results) && results.length <= 2 &&
-    results.every(result => isRecord(result) && isSlot(result.slot) && (result.place === 1 || result.place === 2) && isTime(result.timeMs));
+    Array.isArray(results) && results.length <= MAX_PLAYERS &&
+    results.every((result, index) => isRecord(result) && isSlot(result.slot) && result.place === RACE_PLACES[index] && isTime(result.timeMs)) &&
+    new Set(results.map(({ slot }) => slot)).size === results.length;
 }
 
 export function parseServerMessage(raw: string): ServerMessage | null {
@@ -143,7 +171,7 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   const { type, slot, room, seq, sentAt, serverNow, reason, code, message } = value;
   switch (type) {
     case 'joined':
-      return isSlot(slot) && isRoom(room) ? { type, slot, room } : null;
+      return isSlot(slot) && isRoom(room) && room.players.some((player) => player.slot === slot) ? { type, slot, room } : null;
     case 'room':
       return isRoom(room) ? { type, room } : null;
     case 'pose': {

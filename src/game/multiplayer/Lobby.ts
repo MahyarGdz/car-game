@@ -1,14 +1,15 @@
 import { KART_ROSTER, type KartId } from '../racing/KartRoster';
-import { parseServerMessage, ROOM_CODE_PATTERN, type ClientMessage, type CourseId, type KartPose, type PlayerSlot, type RoomSnapshot, type ServerMessage } from './protocol';
+import { MAX_PLAYERS, MAX_PLAYER_NAME_LENGTH, PLAYER_SLOTS, parseServerMessage, ROOM_CODE_PATTERN, type ClientMessage, type CourseId, type KartPose, type PlayerSlot, type RoomIdentity, type RoomSnapshot, type ServerMessage } from './protocol';
 
 interface RaceControls {
   app: HTMLElement;
   course: CourseId;
   customMap: boolean;
   getKart(): KartId;
-  begin(options: { slot: 0 | 1; opponentKart: KartId; startsAt: number }): void;
-  remotePose(pose: KartPose): void;
-  rivalFinished(): void;
+  begin(options: { slot: PlayerSlot; opponents: { slot: PlayerSlot; kart: KartId }[]; startsAt: number }): void;
+  remotePose(slot: PlayerSlot, pose: KartPose): void;
+  removeRival(slot: PlayerSlot): void;
+  rivalFinished(slot: PlayerSlot): void;
   stopRace(): void;
   returnToGarage(): void;
 }
@@ -46,7 +47,36 @@ export function mountRaceLobby(controls: RaceControls) {
   const entry = document.createElement('button');
   entry.type = 'button';
   entry.className = 'garage-action race-friend';
-  garage.querySelector('.overlay-actions')!.append(entry);
+  const actions = garage.querySelector('.overlay-actions')!;
+  const rejoin = document.createElement('a');
+  rejoin.className = 'garage-action';
+  rejoin.textContent = 'Rejoin previous room';
+  rejoin.hidden = true;
+  actions.append(entry, rejoin);
+  const nameLabel = document.createElement('label');
+  nameLabel.className = 'driver-name';
+  nameLabel.textContent = 'Multiplayer name';
+  const nameInput = document.createElement('input');
+  nameInput.maxLength = MAX_PLAYER_NAME_LENGTH;
+  nameInput.placeholder = 'Optional';
+  nameInput.setAttribute('autocomplete', 'nickname');
+  const nameKey = 'pine-circuit.driverName';
+  try { nameInput.value = localStorage.getItem(nameKey) ?? ''; } catch { /* Optional preference. */ }
+  nameLabel.append(nameInput);
+  actions.before(nameLabel);
+  const monitor = document.createElement('aside');
+  monitor.className = 'room-monitor';
+  monitor.hidden = true;
+  monitor.innerHTML = `<button class="garage-action" type="button" aria-expanded="false" aria-controls="race-room-members">Room</button>
+    <div id="race-room-members" hidden><h3>Current room</h3><ol class="room-drivers" aria-label="Connected drivers"></ol><p class="room-history"></p></div>`;
+  shell.append(monitor);
+  const monitorButton = monitor.querySelector('button')!;
+  const monitorBody = monitor.querySelector('div')!;
+  monitorButton.onclick = () => {
+    monitorBody.hidden = !monitorBody.hidden;
+    monitorButton.setAttribute('aria-expanded', String(!monitorBody.hidden));
+    if (monitorBody.hidden) shell.querySelector<HTMLElement>('#scene')?.focus({ preventScroll: true });
+  };
 
   const panel = document.createElement('section');
   panel.className = 'overlay race-lobby';
@@ -60,6 +90,7 @@ export function mountRaceLobby(controls: RaceControls) {
       <h2 id="room-title" tabindex="-1">Starting grid</h2>
       <p class="room-status" role="status"></p>
       <ol class="room-drivers" aria-label="Racers"></ol>
+      <p class="room-history" role="status"></p>
       <div class="room-invite" hidden>
         <label for="room-link">Invite link</label>
         <div><input id="room-link" readonly spellcheck="false"><button class="garage-action" type="button" data-room="copy">Copy link</button></div>
@@ -89,9 +120,10 @@ export function mountRaceLobby(controls: RaceControls) {
   let clockOffset: number | undefined, bestRtt = Infinity;
 
   function updateEntry() {
-    entry.hidden = !inGarage || controls.customMap;
+    entry.hidden = nameLabel.hidden = !inGarage || controls.customMap;
+    rejoin.hidden = entry.hidden || !rejoin.hasAttribute('href') || invitation !== null;
     entry.disabled = !available;
-    entry.textContent = invitation !== null ? 'Join private race' : 'Race a friend';
+    entry.textContent = invitation !== null ? 'Join private race' : 'Race with friends';
     entry.classList.toggle('invited', invitation !== null);
     garage.classList.toggle('has-invitation', invitation !== null && !controls.customMap && inGarage);
   }
@@ -110,9 +142,12 @@ export function mountRaceLobby(controls: RaceControls) {
     transport?.close();
     transport = undefined;
     active = false;
+    monitor.hidden = monitorBody.hidden = true;
+    monitorButton.setAttribute('aria-expanded', 'false');
   }
   function showEnd(heading: string, message: string, keepDrivers = false) {
-    // Keep the host connection alive until its final standings reach the guest.
+    // Keep the host connection alive until every racer receives the final standings.
+    monitor.hidden = true;
     if (keepDrivers) clearInterval(pingInterval);
     else closeConnection();
     if (joinedRace) controls.stopRace();
@@ -120,11 +155,15 @@ export function mountRaceLobby(controls: RaceControls) {
     title.textContent = heading;
     status.textContent = message;
     ready.hidden = start.hidden = invite.hidden = true;
-    if (!keepDrivers) drivers.replaceChildren();
+    if (!keepDrivers) {
+      drivers.replaceChildren();
+      panel.querySelector<HTMLElement>('.room-history')!.textContent = '';
+    }
     back.textContent = 'Back to garage';
     back.focus({ preventScroll: true });
   }
   function leave() {
+    if (active && slot && slot !== 'host' && room?.phase === 'lobby') rejoin.href = location.href;
     transport?.send({ type: 'leave' });
     closeConnection();
     room = undefined; slot = undefined; joinedRace = false;
@@ -138,24 +177,34 @@ export function mountRaceLobby(controls: RaceControls) {
     controls.returnToGarage();
     updateEntry();
   }
-  function drawDrivers(snapshot: RoomSnapshot) {
-    const rows = (['host', 'guest'] as const).map((seat) => {
-      const player = snapshot.players.find(p => p.slot === seat);
+  function driverName(driver: RoomIdentity) {
+    return driver.name || `Driver ${PLAYER_SLOTS.indexOf(driver.slot) + 1}`;
+  }
+  function drawDrivers(snapshot: RoomSnapshot, list = drivers) {
+    const finished = snapshot.phase === 'finished';
+    const seats = finished ? snapshot.results.map(r => r.slot) : snapshot.players.map(p => p.slot);
+    const rows = seats.flatMap(seat => {
+      const current = snapshot.players.find(p => p.slot === seat);
+      const driver = current ?? snapshot.departures.slice().reverse().find(p => p.slot === seat);
+      if (!driver) return [];
       const result = snapshot.results.find(r => r.slot === seat);
       const li = document.createElement('li');
       const name = document.createElement('strong');
       const state = document.createElement('span');
-      name.textContent = player ? (seat === slot ? 'You' : 'Rival') + ' · ' + KART_ROSTER.find(k => k.id === player.kart)?.name : 'Open grid spot';
-      state.textContent = result ? `#${result.place} · ${(result.timeMs / 1000).toFixed(2)} s` : player ? (player.ready ? 'Ready' : 'In lobby') : 'Waiting';
-      li.classList.toggle('driver-ready', Boolean(result || player?.ready));
+      const label = seat === slot ? (driver.name ? driver.name + ' (you)' : 'You') : driverName(driver);
+      name.textContent = label + ' · ' + KART_ROSTER.find(k => k.id === driver.kart)?.name;
+      state.textContent = result ? `#${result.place} · ${(result.timeMs / 1000).toFixed(2)} s` :
+        snapshot.phase !== 'lobby' ? 'Racing' : current?.ready ? 'Ready' : 'In lobby';
+      li.classList.toggle('driver-ready', Boolean(result || current?.ready));
       li.append(name, state);
-      return li;
+      return [li];
     });
-    if (snapshot.phase === 'finished' && snapshot.results[0]?.slot === 'guest') rows.reverse();
-    drivers.replaceChildren(...rows);
+    list.replaceChildren(...rows);
+    const history = list.parentElement!.querySelector<HTMLElement>('.room-history')!;
+    history.textContent = snapshot.departures.length ? 'Recently left · ' + snapshot.departures.map(driverName).join(', ') : '';
   }
   function render(snapshot: RoomSnapshot) {
-    const rivalJustFinished = snapshot.results.some(r => r.slot !== slot) && !room?.results.some(r => r.slot !== slot);
+    const previous = room;
     room = snapshot;
     if (snapshot.course !== controls.course) {
       showEnd('Different circuit', 'Ask the host to copy a fresh invite link for this circuit.');
@@ -167,28 +216,38 @@ export function mountRaceLobby(controls: RaceControls) {
       return;
     }
     if (snapshot.phase !== 'lobby') {
-      if (joinedRace && rivalJustFinished) controls.rivalFinished();
-      const other = snapshot.players.find(p => p.slot !== slot);
-      if (!joinedRace && other && snapshot.startAt !== null) {
+      if (joinedRace && previous) {
+        for (const former of previous.players) {
+          if (former.slot !== slot && !snapshot.players.some(p => p.slot === former.slot)) controls.removeRival(former.slot);
+        }
+        for (const result of snapshot.results) {
+          if (result.slot !== slot && !previous.results.some(r => r.slot === result.slot)) controls.rivalFinished(result.slot);
+        }
+      }
+      const opponents = snapshot.players.filter(p => p.slot !== slot);
+      if (!joinedRace && slot && opponents.length && snapshot.startAt !== null) {
         const offset = clockOffset ?? (snapshot.serverNow - performance.now());
         joinedRace = true;
         panel.hidden = true;
         garage.inert = false;
-        controls.begin({ slot: slot === 'host' ? 0 : 1, opponentKart: other.kart, startsAt: snapshot.startAt - offset });
+        controls.begin({ slot, opponents, startsAt: snapshot.startAt - offset });
       }
+      monitor.hidden = false;
+      monitorButton.textContent = `Room · ${snapshot.players.length}/${MAX_PLAYERS}`;
+      drawDrivers(snapshot, monitor.querySelector('ol')!);
       return;
     }
     drawDrivers(snapshot);
     const me = snapshot.players.find(p => p.slot === slot);
-    const bothReady = snapshot.players.length === 2 && snapshot.players.every(p => p.ready);
-    title.textContent = 'Starting grid';
-    status.textContent = snapshot.players.length < 2 ? 'Share the link with your friend to fill the second grid spot.' :
-      bothReady ? (slot === 'host' ? 'Both racers are ready. Start when you’re set.' : 'Both racers are ready. Waiting for the host to start.') :
-      'Both racers must be ready before the host can start.';
+    const allReady = snapshot.players.length >= 2 && snapshot.players.every(p => p.ready);
+    title.textContent = `Starting grid · ${snapshot.players.length}/${MAX_PLAYERS}`;
+    status.textContent = snapshot.players.length < 2 ? 'Share this link with up to three friends.' :
+      allReady ? (slot === 'host' ? 'Everyone is ready. Start when you’re set.' : 'Everyone is ready. Waiting for the host to start.') :
+      'Ready up when you’re set. The host can start once everyone is ready.';
     ready.hidden = false;
     ready.disabled = false;
     ready.textContent = me?.ready ? 'Cancel ready' : 'Ready up';
-    start.hidden = slot !== 'host' || !bothReady;
+    start.hidden = slot !== 'host' || !allReady;
     start.disabled = false;
     invite.hidden = slot !== 'host';
     const share = new URL(location.href);
@@ -206,13 +265,15 @@ export function mountRaceLobby(controls: RaceControls) {
     } else if (msg.type === 'room' && slot) {
       render(msg.room);
     } else if (msg.type === 'pose' && joinedRace && msg.slot !== slot) {
-      controls.remotePose(msg.pose);
+      controls.remotePose(msg.slot, msg.pose);
     } else if (msg.type === 'pong') {
       const now = performance.now(), rtt = now - msg.sentAt;
       if (rtt >= 0 && rtt < bestRtt) { bestRtt = rtt; clockOffset = msg.serverNow - (msg.sentAt + now) / 2; }
     } else if (msg.type === 'closed') {
       if (room?.phase === 'finished') return;
-      showEnd('Room closed', msg.reason === 'expired' ? 'This invite has expired.' : 'Your rival left the room.');
+      const departed = msg.reason === 'host-left' ? room?.players.find(p => p.slot === 'host') : room?.players.find(p => p.slot !== slot);
+      const reason = msg.reason === 'expired' ? 'This invite has expired.' : departed ? driverName(departed) + ' left the room.' : 'The room is empty.';
+      showEnd('Room closed', reason);
     } else if (msg.type === 'error') {
       if (!slot) showEnd('Couldn’t join the race', msg.message);
       else if (room && !joinedRace) { render(room); status.textContent = msg.message; }
@@ -222,6 +283,7 @@ export function mountRaceLobby(controls: RaceControls) {
   async function enter() {
     if (!available || active) return;
     active = true;
+    rejoin.removeAttribute('href'); rejoin.hidden = true;
     const token = ++generation;
     seq = 0; bestRtt = Infinity; clockOffset = undefined;
     showPanel();
@@ -231,12 +293,16 @@ export function mountRaceLobby(controls: RaceControls) {
     back.textContent = 'Leave room';
     copy.textContent = 'Copy link';
     drivers.replaceChildren();
+    panel.querySelector<HTMLElement>('.room-history')!.textContent = '';
     if (invitation !== null && !ROOM_CODE_PATTERN.test(invitation)) {
       showEnd('Invalid invite', 'Ask your friend to copy the full invite link.');
       return;
     }
-    const initial: InitialMessage = invitation === null ? { type: 'create', course: controls.course, kart: controls.getKart() } :
-      { type: 'join', roomCode: invitation, kart: controls.getKart() };
+    const name = nameInput.value.trim();
+    try { localStorage.setItem(nameKey, name); } catch { /* Play without browser storage. */ }
+    const identity = name ? { name } : {};
+    const initial: InitialMessage = invitation === null ? { type: 'create', course: controls.course, kart: controls.getKart(), ...identity } :
+      { type: 'join', roomCode: invitation, kart: controls.getKart(), ...identity };
     const handle = (msg: ServerMessage) => { if (token === generation) receive(msg); };
     const lost = (reason: string) => { if (token === generation && room?.phase !== 'finished') showEnd('Connection closed', reason); };
     timeout = setTimeout(() => lost('The room did not answer. Check your connection and ask the host for a fresh invite.'), 25000);
@@ -271,6 +337,6 @@ export function mountRaceLobby(controls: RaceControls) {
     leave,
     setAvailable(value: boolean) { available = value; updateEntry(); },
     setGarage(value: boolean) { inGarage = value; updateEntry(); },
-    dispose() { closeConnection(); entry.remove(); panel.remove(); },
+    dispose() { closeConnection(); entry.remove(); rejoin.remove(); nameLabel.remove(); panel.remove(); monitor.remove(); },
   };
 }

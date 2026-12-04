@@ -1,4 +1,4 @@
-// Combustion pulses, pipe reflections and intake for three original kart engines.
+// Road-car combustion pulses, muffled exhaust and intake for the three karts.
 // Phase covers two crank revolutions so different firing orders share the same RPM.
 
 export const RPM_IDLE = 1000;
@@ -8,12 +8,12 @@ const ease = (seconds, sampleRate) => 1 - Math.exp(-1 / (seconds * sampleRate));
 const lowPass = (frequency, sampleRate) => 1 - Math.exp(-TAU * frequency / sampleRate);
 
 const KARTS = [
-  // Pine: one pulse every two revolutions, with a round, dry exhaust.
-  { secondFire: 0, secondStrength: 0, pipe: 170, throat: 415, edge: 790, decay: 0.009, reflection: 0.0031, level: 1.0, intake: 0.92 },
-  // Ember: a twin with unevenly spaced pulses and a deeper pipe.
-  { secondFire: 0.375, secondStrength: 0.85, pipe: 133, throat: 308, edge: 660, decay: 0.011, reflection: 0.0040, level: 0.83, intake: 0.72 },
-  // Glacier: a light two-stroke with a brighter pulse each revolution.
-  { secondFire: 0.5, secondStrength: 1, pipe: 214, throat: 492, edge: 940, decay: 0.006, reflection: 0.0024, level: 0.87, intake: 1.04 },
+  // Pine: a balanced four-cylinder with an even cadence.
+  { firing: [[0, 1], [0.25, 1], [0.5, 1], [0.75, 1]], pipe: 151, throat: 292, decay: 0.0058, reflection: 0.0035, level: 1, intake: 0.85 },
+  // Ember: an uneven six-cylinder with a lower, fuller exhaust note.
+  { firing: [[0, 1], [0.13, 0.70], [0.33, 0.82], [0.5, 1], [0.63, 0.70], [0.83, 0.82]], pipe: 116, throat: 242, decay: 0.0072, reflection: 0.0043, level: 0.91, intake: 0.73 },
+  // Glacier: a quieter three-cylinder with a light, rounded pulse.
+  { firing: [[0, 1], [1 / 3, 1], [2 / 3, 1]], pipe: 177, throat: 320, decay: 0.0054, reflection: 0.0030, level: 0.80, intake: 1.10 },
 ];
 
 function impulse(sampleRate, kart) {
@@ -23,18 +23,17 @@ function impulse(sampleRate, kart) {
   const reflection = Math.round(kart.reflection * sampleRate);
   for (let index = 0; index < length; index += 1) {
     const time = index / sampleRate;
-    const rise = Math.min(1, time / 0.0012);
+    const rise = Math.min(1, time / 0.0025);
     const tail = Math.min(1, (length - index - 1) / (sampleRate * 0.008));
     const envelope = rise * rise * (3 - 2 * rise) * tail;
 
-    // A broad pressure front excites two pipe resonances and a short return wave.
-    const pressure = (1 - 2 * time / 0.0018) * Math.exp(-time / 0.0018);
+    // The soft attack and damped pipe limit the sharp edges of each pulse.
+    const pressure = (1 - time / 0.0034) * Math.exp(-time / 0.0034);
     const shell = Math.sin(TAU * kart.pipe * time) * Math.exp(-time / kart.decay);
-    const throat = Math.sin(TAU * kart.throat * time) * Math.exp(-time / 0.0037);
-    const edge = Math.sin(TAU * kart.edge * time) * Math.exp(-time / 0.0023);
+    const throat = Math.sin(TAU * kart.throat * time) * Math.exp(-time / 0.0035);
     const delayed = index >= reflection ? exhaust[index - reflection] : 0;
-    exhaust[index] = (pressure * 0.24 + shell * 0.48 + throat * 0.40) * envelope - delayed * 0.19 * tail;
-    reed[index] = (throat * 0.25 + edge * 0.24) * envelope;
+    exhaust[index] = (pressure * 0.29 + shell * 0.49 + throat * 0.19) * envelope - delayed * 0.15 * tail;
+    reed[index] = throat * 0.15 * envelope;
   }
   return { exhaust, reed };
 }
@@ -51,30 +50,35 @@ export class EngineCore {
     this.loadEase = ease(0.042, sampleRate);
     this.nitroEase = ease(0.065, sampleRate);
 
-    this.voices = KARTS.map((kart, id) => ({ ...kart, ...impulse(sampleRate, kart), weight: id === 0 ? 1 : 0 }));
-    this.voiceEase = ease(0.065, sampleRate);
+    this.voices = KARTS.map((kart) => ({ ...kart, ...impulse(sampleRate, kart), weight: 0 }));
+    this.voiceEase = ease(0.08, sampleRate);
+    this.started = false;
     this.pipe = new Float32Array(2 ** Math.ceil(Math.log2(this.voices[0].exhaust.length)));
     this.pipeMask = this.pipe.length - 1;
     this.pipeHead = 0;
 
     this.crankOffset = 0;
-    this.dcEase = lowPass(43, sampleRate);
+    this.dcEase = lowPass(34, sampleRate);
     this.intakeLow = 0;
     this.jetLow = 0;
     this.jetHigh = 0;
     this.jetBand = 0;
-    this.intakeEase = lowPass(370, sampleRate);
-    this.jetLowEase = lowPass(960, sampleRate);
-    this.jetHighEase = lowPass(2650, sampleRate);
-    this.jetBandEase = lowPass(2100, sampleRate);
+    this.intakeEase = lowPass(240, sampleRate);
+    this.jetLowEase = lowPass(590, sampleRate);
+    this.jetHighEase = lowPass(1550, sampleRate);
+    this.jetBandEase = lowPass(1350, sampleRate);
+    this.outputLow = 0;
+    this.outputSmooth = 0;
+    this.quietToneEase = lowPass(540, sampleRate);
+    this.loadedToneEase = lowPass(780, sampleRate);
     this.noiseSeed = 22222;
   }
 
   fire(voice, strength, rpmFraction) {
-    const quietFuel = 0.24 - rpmFraction * 0.10;
-    const variation = 0.94 + this.random() * 0.12;
-    const pressure = (quietFuel + 0.83 * this.load) * variation * voice.weight * voice.level * strength;
-    const brightness = this.load * (0.50 + rpmFraction * 0.50);
+    const quietFuel = 0.14 - rpmFraction * 0.07;
+    const variation = 0.96 + this.random() * 0.08;
+    const pressure = (quietFuel + 0.66 * this.load) * variation * voice.weight * voice.level * strength;
+    const brightness = this.load * (0.26 + rpmFraction * 0.74);
     const { exhaust, reed } = voice;
     for (let index = 0; index < exhaust.length; index += 1) {
       this.pipe[(this.pipeHead + index) & this.pipeMask] += (exhaust[index] + brightness * reed[index]) * pressure;
@@ -84,6 +88,10 @@ export class EngineCore {
   process(output, length, targetRpm, targetLoad, nitroThrust = 0, selected = 0) {
     targetRpm = Math.max(RPM_IDLE, Math.min(RPM_MAX, targetRpm));
     const active = Math.max(0, Math.min(KARTS.length - 1, Math.round(selected)));
+    if (!this.started) {
+      this.voices[active].weight = 1;
+      this.started = true;
+    }
     for (let index = 0; index < length; index += 1) {
       this.rpm += (targetRpm - this.rpm) * (targetRpm >= this.rpm ? this.rpmRise : this.rpmFall);
       this.load += (targetLoad - this.load) * this.loadEase;
@@ -100,9 +108,11 @@ export class EngineCore {
         voice.weight += (Number(id === active) - voice.weight) * this.voiceEase;
         intakeMix += voice.intake * voice.weight;
         if (voice.weight < 0.001) continue;
-        if (newCycle) this.fire(voice, 1, rpmFraction);
-        if (!newCycle && previousPhase < voice.secondFire && this.phase >= voice.secondFire) {
-          this.fire(voice, voice.secondStrength, rpmFraction);
+        for (let firing = 0; firing < voice.firing.length; firing += 1) {
+          const [phase, strength] = voice.firing[firing];
+          if (phase === 0 ? newCycle : !newCycle && previousPhase < phase && this.phase >= phase) {
+            this.fire(voice, strength, rpmFraction);
+          }
         }
       }
 
@@ -117,11 +127,15 @@ export class EngineCore {
       this.jetLow += (white - this.jetLow) * this.jetLowEase;
       this.jetHigh += (white - this.jetHigh) * this.jetHighEase;
       this.jetBand += (this.jetHigh - this.jetLow - this.jetBand) * this.jetBandEase;
-      const intake = (this.jetLow - this.intakeLow) * (0.093 + 0.046 * crank) * this.load * intakeMix;
-      const jet = this.jetBand * this.nitro * (0.51 + 0.065 * crank);
-      const motor = pressure + crank * (0.011 + rpmFraction * 0.017) + intake;
+      const intake = (this.jetLow - this.intakeLow) * (0.076 + 0.023 * crank) * this.load * intakeMix;
+      const jet = this.jetBand * this.nitro * (0.41 + 0.042 * crank);
+      const motor = pressure + crank * (0.004 + this.load * 0.012) + intake;
       this.crankOffset += (motor - this.crankOffset) * this.dcEase;
-      output[index] = 0.86 * Math.tanh((motor - this.crankOffset + jet) * 1.55);
+      const toneEase = this.quietToneEase + (this.loadedToneEase - this.quietToneEase) * this.load;
+      const mixed = 0.84 * Math.tanh((motor - this.crankOffset + jet) * 1.23);
+      this.outputLow += (mixed - this.outputLow) * toneEase;
+      this.outputSmooth += (this.outputLow - this.outputSmooth) * toneEase;
+      output[index] = this.outputSmooth;
     }
   }
 

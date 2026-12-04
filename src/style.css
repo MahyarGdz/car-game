@@ -285,3 +285,19 @@ kbd { padding: .2rem .3rem; border: 1px solid #607c79; color: var(--cream); back
 .race-lobby button[hidden], .race-friend[hidden] { display: none; }
 
 .game-shell:has(.race-lobby:not([hidden])) > :is(.hud, .score-card, .race-feedback, .driver-instruments, .boost-instruments, .touch-controls) { visibility: hidden; }
+
+.sound-toggle { position: absolute; z-index: 9; top: clamp(.65rem, 2vw, 1.6rem); right: calc(clamp(.65rem, 2.4vw, 2rem) + 3.15rem); height: 2.72rem; color: var(--mint); }
+.sound-toggle[aria-pressed="true"] { color: var(--muted); }
+.game-shell:has(.overlay:not([hidden])) > .sound-toggle { right: clamp(.65rem, 2.4vw, 2rem); }
+.driver-name { display: flex; align-items: center; gap: .55rem; margin: -.25rem 0 .75rem; color: var(--muted); font: 700 .65rem var(--mono); }
+.driver-name input { min-width: 4rem; width: 10rem; padding: .45rem .55rem; border: 1px solid var(--line); background: var(--panel); color: var(--cream); font: inherit; }
+.driver-name[hidden], .room-monitor[hidden], .room-monitor div[hidden], .room-history:empty { display: none; }
+.room-monitor { position: absolute; z-index: 4; left: clamp(.65rem, 2.4vw, 2rem); top: 4.65rem; }
+.room-monitor > button { border-left: 3px solid var(--mint); }
+.room-monitor > div { margin-top: .3rem; padding: .7rem; width: min(17rem, 88vw); background: #102928; border: 1px solid var(--line); box-shadow: 0 .4rem 1rem #001c; }
+.room-monitor h3 { margin: 0; font-size: .95rem; }
+.room-monitor .room-drivers { margin: .55rem 0 0; }
+.room-monitor .room-drivers li { padding: .4rem; font-size: .82rem; }
+.room-history { color: var(--muted); font: .72rem/1.4 var(--mono); }
+.room-drivers strong { overflow-wrap: anywhere; }
+@media (max-width: 620px) { .room-monitor { top: 3.8rem; } .sound-toggle { padding-inline: .4rem; } }
