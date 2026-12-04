@@ -30,6 +30,7 @@ jobs:
       - run: npm run build
         env:
           NEXT_PUBLIC_BASE_PATH: /car-game
+          NEXT_PUBLIC_RACE_SERVER: ${{ vars.RACE_SERVER_URL }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

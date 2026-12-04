@@ -6,24 +6,31 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "start:rooms": "node server/rooms.ts",
     "test": "tsx --test src/game/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint ."
   },
   "dependencies": {
     "crashcat": "^0.0.5",
-    "next": "16.4.2",
+    "next": "16.4.6",
+    "peerjs": "^1.5.5",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "three": "0.186.1"
+    "serve-static": "^2.2.1",
+    "three": "0.186.1",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/serve-static": "^2.2.0",
     "@types/three": "0.186.0",
+    "@types/ws": "^8.18.2",
+    "esbuild": "0.28.2",
     "eslint": "^9.0.0",
-    "eslint-config-next": "16.4.2",
+    "eslint-config-next": "16.4.6",
     "tsx": "^4.20.0",
     "typescript": "^5.0.0"
   }

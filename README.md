@@ -1,6 +1,6 @@
 # Pine Circuit
 
-Pine Circuit is a browser kart time trial on an original woodland course. It uses Next.js, Three.js, and crashcat. The default loop has 88 tiles, 16 bends, and a clear launch straight. Paint, curbs, guide signs and visible barriers make the racing line easy to read from the chase camera.
+Pine Circuit is a browser kart racer with solo time trials and private two-player races. It uses Next.js, Three.js, and crashcat. The default loop has 88 tiles, 16 bends, and a clear launch straight. Paint, curbs, guide signs and visible barriers make the racing line easy to read from the chase camera.
 
 ## Play
 
@@ -23,6 +23,23 @@ Choose **Try Speedway** for long straights and speeds above 200 km/h. Ember can 
 | Esc | Pause or resume |
 
 Touch devices have separate steering, throttle, brake, drift and nitro buttons. Every three clean road sections refill part of the nitro reserve. Press Drift while steering to build charge, then release when a tier lights up to collect a turbo and more nitro. Scoring follows your forward progress around the course, and a clean lap adds bonus points. Best lap, best score and tire marks persist when browser storage is available.
+
+## Race a friend
+
+Open the [game](https://car-game.sakooapps.ir/?course=speedway), choose a course and kart, and select **Race a friend**. Copy the invite link and send it to the other player. They open it, choose their kart, and select **Join private race**. Once both players select **Ready up**, the host can select **Start race**. Both players get the same countdown, see each other on track, and race one lap. Forest Circuit and Pine Speedway support private rooms.
+
+Keep the host tab open throughout the race. Anyone who has the link can occupy the second seat. Leaving during an active race ends the match. The online karts pass through each other, and each browser handles its own driving physics and lap validation. Solo records are saved separately.
+
+The SakooCloud deployment serves the game and its WebSocket relay from the same origin. The included Dockerfile runs both on port 80. Rooms live in memory on one replica. Restarting the process closes active rooms.
+
+The standalone static build uses PeerJS public signaling to connect the two browsers over WebRTC. No account is needed to play. On networks that block peer connections, the game operator can run the included WebSocket relay. With Node.js 24 or newer:
+
+```bash
+npm ci
+npm run start:rooms
+```
+
+The relay listens on port 8080 by default. Use `PORT` to change it and `ROOM_ORIGINS` for a comma-separated list of permitted browser origins. Place the service behind HTTPS with WebSocket upgrades enabled and set `NEXT_PUBLIC_RACE_SERVER=wss://your-host/ws` when building the game. For local testing, use `NEXT_PUBLIC_RACE_SERVER=ws://localhost:8080/ws npm run dev`. For Pages, set the repository Actions variable `RACE_SERVER_URL` to the public WebSocket URL to use the relay on the next build.
 
 ## Architecture
 

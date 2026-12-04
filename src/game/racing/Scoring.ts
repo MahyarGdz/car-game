@@ -19,7 +19,7 @@ export class RaceScorer {
   combo = 1;
   bestScore: number;
 
-  constructor(cells: TrackCell[] | null, trackId: string | null, private readonly maxSpeed = MAX_PLAYER_SPEED) {
+  constructor(cells: TrackCell[] | null, trackId: string | null, private readonly maxSpeed = MAX_PLAYER_SPEED, private readonly persistRecords = true) {
     const route = cells ?? TRACK_CELLS;
     const finishIndex = Math.max(0, route.findIndex((cell) => cell[2] === 'track-finish'));
     this.cells = [...route.slice(finishIndex), ...route.slice(0, finishIndex)];
@@ -84,7 +84,7 @@ export class RaceScorer {
     this.score = Math.min(Number.MAX_SAFE_INTEGER, this.score + points);
     if (this.score > this.bestScore) {
       this.bestScore = this.score;
-      try { localStorage.setItem(this.storageKey, String(this.bestScore)); } catch { /* storage is optional */ }
+      try { if (this.persistRecords) localStorage.setItem(this.storageKey, String(this.bestScore)); } catch { /* storage is optional */ }
     }
   }
   private loadBest(): number {

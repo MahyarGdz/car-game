@@ -3,7 +3,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'Pine Circuit',
-  description: 'An arcade kart time trial through a woodland circuit.',
+  description: 'Race a friend or chase your best lap on two arcade kart circuits.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

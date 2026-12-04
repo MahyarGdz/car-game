@@ -1,0 +1,11 @@
+.git
+.next
+.netlify
+.playwright-cli
+node_modules
+.env*
+out
+output
+tmp
+starter-kit-racing-source
+*.tsbuildinfo

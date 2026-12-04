@@ -247,3 +247,41 @@ kbd { padding: .2rem .3rem; border: 1px solid #607c79; color: var(--cream); back
   .controls { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .primary-action span { transition: none; } }
+
+.online-countdown {
+  position: absolute;
+  z-index: 4;
+  top: 28%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: .5rem 1rem;
+  border-radius: .5rem;
+  color: #fff6d8;
+  background: rgb(10 31 30 / 88%);
+  font: 800 clamp(1.2rem, 5vw, 3rem)/1.2 var(--mono);
+  text-align: center;
+  pointer-events: none;
+}
+.online-countdown[hidden] { display: none; }
+
+.race-friend { border-color: var(--mint); color: var(--mint); }
+.has-invitation #primary-action { display: none; }
+.has-invitation .race-friend { order: -1; color: #142422; background: var(--mint); padding: .8rem 1rem; }
+.race-lobby { z-index: 7; }
+.race-lobby h2 { margin: 0; color: var(--cream); font: 850 clamp(2.6rem, 6vw, 4.65rem)/.97 "Avenir Next","Segoe UI",sans-serif; letter-spacing: -.065em; }
+.room-status { min-height: 2.8em; margin: 1rem 0; color: var(--cream); line-height: 1.4; }
+.room-drivers { display: grid; gap: .38rem; margin: .8rem 0 1.2rem; padding: 0; list-style: none; }
+.room-drivers:empty { display: none; }
+.room-drivers li { display: flex; justify-content: space-between; align-items: baseline; gap: .6rem; padding: .75rem; background: var(--panel); border-left: 3px solid var(--line); }
+.room-drivers li.driver-ready { border-color: var(--mint); }
+.room-drivers span, .room-invite label { color: var(--muted); font: 700 .7rem var(--mono); }
+.driver-ready span { color: var(--mint); }
+.room-invite { margin: 1rem 0 1.3rem; }
+.room-invite label { display: block; text-transform: uppercase; margin-bottom: .35rem; letter-spacing: .08em; }
+.room-invite > div { display: flex; gap: .35rem; }
+.room-invite input { flex: 1; min-width: 0; padding: .58rem; background: var(--panel); color: var(--cream); border: 1px solid var(--line); font: .78rem var(--mono); }
+.room-invite button { white-space: nowrap; }
+.race-lobby button[hidden], .race-friend[hidden] { display: none; }
+
+.game-shell:has(.race-lobby:not([hidden])) > :is(.hud, .score-card, .race-feedback, .driver-instruments, .boost-instruments, .touch-controls) { visibility: hidden; }
