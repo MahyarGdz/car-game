@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MotionType, addBroadphaseLayer, addObjectLayer, box, createWorld, createWorldSettings, enableCollision, registerAll, rigidBody, updateWorld, type RigidBody, type World } from 'crashcat';
 import { buildRampColliders, buildWallColliders, createSphereBody } from './racing/Physics';
+import * as THREE from 'three';
+import { ItemSystem } from './racing/Items';
 import { Race } from './racing/Race';
 import { GROUND_Y, TrackPath } from './racing/TrackPath';
 import { Vehicle } from './racing/Vehicle';
@@ -35,10 +37,14 @@ test('AI karts drive the real colliders: laps complete, few respawns, fast but b
   });
   let topSpeed = 0; let airborne = 0; let boosts = 0;
   race.racers.forEach((racer) => { racer.vehicle.onBoost = () => { boosts += 1; }; });
+  const items = new ItemSystem(new THREE.Scene(), path);
+  let pickups = 0; let uses = 0;
+  items.onEvent = (event) => { if (event.kind === 'pickup') pickups += 1; if (event.kind === 'use') uses += 1; };
   const listener = { onContactAdded() {} };
   for (let frame = 0; frame < 60 * 150; frame += 1) {
     updateWorld(world, listener, 1 / 60);
     race.update(1 / 60, { x: 0, z: 0, touchActive: false });
+    items.update(1 / 60, race, frame / 60);
     for (const racer of race.racers) {
       topSpeed = Math.max(topSpeed, Math.hypot(racer.vehicle.sphereVel.x, racer.vehicle.sphereVel.z));
       if (racer.vehicle.airborne) airborne += 1;
@@ -50,6 +56,7 @@ test('AI karts drive the real colliders: laps complete, few respawns, fast but b
   assert.ok(topSpeed > 30 && topSpeed < 90, `top speed ${topSpeed.toFixed(1)} m/s is fast but bounded`);
   assert.ok(airborne > 0, 'ramps launch karts');
   assert.ok(boosts > 0, 'pads, drifts or landings pay boosts');
+  assert.ok(pickups > 4 && uses > 2, `AI collects and fires items: ${pickups}/${uses}`);
   const order = race.standings().map((racer) => racer.distance);
   assert.deepEqual(order, [...order].sort((a, b) => b - a));
 });

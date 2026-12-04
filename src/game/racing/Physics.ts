@@ -39,7 +39,7 @@ export function buildWallColliders(world: PhysicsWorld, customCells: TrackCell[]
       const quaternion: QuaternionTuple = [0, Math.sin(-midpoint / 2), 0, Math.cos(-midpoint / 2)];
       rigidBody.create(world, {
         shape: box.create({ halfExtents }), motionType: MotionType.STATIC, objectLayer: world._OL_STATIC,
-        position, quaternion, friction: 0, restitution: 0.1,
+        position, quaternion, friction: 0, restitution: 0,
       });
     }
   };
@@ -59,7 +59,7 @@ export function buildWallColliders(world: PhysicsWorld, customCells: TrackCell[]
         const quaternion: QuaternionTuple = [0, Math.sin(radians / 2), 0, Math.cos(radians / 2)];
         rigidBody.create(world, {
           shape: box.create({ halfExtents: [halfThickness, halfHeight, halfLength] }), motionType: MotionType.STATIC,
-          objectLayer: world._OL_STATIC, position, quaternion, friction: 0, restitution: 0.1,
+          objectLayer: world._OL_STATIC, position, quaternion, friction: 0, restitution: 0,
         });
       }
       continue;

@@ -112,3 +112,46 @@ export class TrackPath {
     }
   }
 }
+
+/** Ramp slabs and glowing boost-pad chevrons; returns a per-frame animator. */
+export function buildFeatureMeshes(scene: THREE.Scene, path: TrackPath): (elapsed: number, reducedMotion: boolean) => void {
+  const group = new THREE.Group(); group.name = 'track-features';
+  const rampTop = new THREE.MeshStandardMaterial({ color: 0xf2a33a, roughness: 0.6 });
+  const rampSide = new THREE.MeshStandardMaterial({ color: 0x2b2f3a, roughness: 0.8 });
+  const stripe = new THREE.MeshStandardMaterial({ color: 0xfff4d6, roughness: 0.6 });
+  for (const ramp of path.ramps) {
+    const holder = new THREE.Group(); holder.name = 'ramp';
+    holder.position.set(ramp.x, GROUND_Y, ramp.z); holder.rotation.y = ramp.heading;
+    const angle = Math.atan2(ramp.height, ramp.length); const slope = Math.hypot(ramp.height, ramp.length);
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(ramp.width, 0.4, slope), [rampSide, rampSide, rampTop, rampSide, rampSide, rampSide]);
+    slab.position.set(0, ramp.height / 2 - 0.2 * Math.cos(angle), 0); slab.rotation.x = -angle; slab.castShadow = slab.receiveShadow = true;
+    holder.add(slab);
+    for (let index = 0; index < 4; index += 1) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(ramp.width * 0.9, 0.02, 0.35), stripe);
+      const along = -slope / 2 + (index + 0.6) * slope / 4.4;
+      bar.position.set(0, 0.01, along); slab.add(bar); bar.position.y = 0.21;
+    }
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(ramp.width, ramp.height, 0.3), rampSide);
+    lip.position.set(0, ramp.height / 2, ramp.length / 2 - 0.15); lip.castShadow = true; holder.add(lip);
+    group.add(holder);
+  }
+  const chevron = new THREE.Shape();
+  chevron.moveTo(-1.3, -0.5); chevron.lineTo(0, 0.55); chevron.lineTo(1.3, -0.5); chevron.lineTo(1.3, 0.05); chevron.lineTo(0, 1.1); chevron.lineTo(-1.3, 0.05); chevron.closePath();
+  const chevronGeometry = new THREE.ShapeGeometry(chevron);
+  const base = new THREE.MeshStandardMaterial({ color: 0x173a52, emissive: 0x0b4a7a, emissiveIntensity: 0.6, roughness: 0.4 });
+  const glows = [0, 1, 2].map(() => new THREE.MeshBasicMaterial({ color: 0x5fe8ff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+  for (const pad of path.pads) {
+    const holder = new THREE.Group(); holder.name = 'boost-pad';
+    holder.position.set(pad.x, GROUND_Y + 0.015, pad.z); holder.rotation.y = pad.heading;
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 3.4), base); plate.rotation.x = -Math.PI / 2; plate.receiveShadow = true; holder.add(plate);
+    glows.forEach((material, index) => {
+      const arrow = new THREE.Mesh(chevronGeometry, material);
+      arrow.rotation.x = -Math.PI / 2; arrow.position.set(0, 0.01, -1.2 + index * 1.05); holder.add(arrow);
+    });
+    group.add(holder);
+  }
+  scene.add(group);
+  return (elapsed, reducedMotion) => {
+    glows.forEach((material, index) => { material.opacity = reducedMotion ? 0.8 : 0.35 + 0.65 * Math.max(0, Math.sin(elapsed * 9 - index * 1.1)); });
+  };
+}

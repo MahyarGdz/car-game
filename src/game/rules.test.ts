@@ -168,7 +168,7 @@ test('RPM rises with wheel speed, falls on upshift, and stays bounded at idle/re
   assert.equal(engineRpm(5, 200, 1), RPM_MAX);
 });
 
-test('kart launch is punchy, holds each gear briefly and reaches fifth near top speed', () => {
+test('automatic launch holds each gear and reaches fifth near top speed', () => {
   const vehicle = new Vehicle();
   let previousGear: Gear = 1;
   const shiftTimes: number[] = [];
@@ -178,9 +178,9 @@ test('kart launch is punchy, holds each gear briefly and reaches fifth near top 
   }
   assert.equal(vehicle.gear, 5);
   assert.equal(shiftTimes.length, 4);
-  assert.ok(shiftTimes[0] >= 0.3, 'First gear should last through launch');
+  assert.ok(shiftTimes[0] >= 0.75, 'First gear should last through launch');
   for (let index = 1; index < shiftTimes.length; index += 1) assert.ok(shiftTimes[index] - shiftTimes[index - 1] >= 0.69);
-  assert.ok(shiftTimes[3] >= 2 && shiftTimes[3] <= 4, 'Arcade karts reach top gear in a few seconds');
+  assert.ok(shiftTimes[3] >= 6 && shiftTimes[3] <= 9);
   assert.ok(vehicle.rpm > 4500);
   assert.equal(vehicle.sphereVel.length(), 0, 'This idealized launch does not attach a physics body');
 });

@@ -4,12 +4,14 @@ import { automaticGear, engineRpm, RPM_IDLE, type Gear } from './Transmission';
 import { GROUND_Y } from './TrackPath';
 
 /** Drive units; roughly 12 m/s each on the sphere body. Boosts push past this. */
-export const BASE_TOP_SPEED = 3;
+export const BASE_TOP_SPEED = 2.8;
 export const MAX_BOOST = 2.6;
-const TURN_RATE = 3.4;
+const OLD_TOP_SPEED = 1.5;
+/** Extra yaw rate while the drift button is held. */
+const DRIFT_TURN = 1.3;
 const SHIFT_DWELL = 0.7;
 const TIRE_RADIUS = 0.355;
-const AUDIO_SPEED_SCALE = 0.5;
+const AUDIO_SPEED_SCALE = 1.5 / 2.8;
 /** Seconds of drift charge needed for each mini-turbo tier, and the boost it pays [power, seconds]. */
 export const DRIFT_TIERS = [0.55, 1.2, 2] as const;
 const DRIFT_BOOSTS: ReadonlyArray<readonly [number, number]> = [[0.9, 0.7], [1.3, 1], [1.8, 1.4]];
@@ -184,12 +186,6 @@ export class Vehicle {
     // Chained boosts stack past the previous one, so skilled driving keeps climbing.
     this.boost = this.boostTime > 0 ? Math.min(MAX_BOOST, Math.max(this.boost, power) + 0.35) : power;
     this.boostTime = Math.max(this.boostTime, duration);
-    this.linearSpeed = Math.max(this.linearSpeed, BASE_TOP_SPEED * this.speedScale * 0.9);
-    if (this.rigidBody && this.physicsWorld) {
-      const velocity = this.rigidBody.motionProperties.linearVelocity;
-      this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
-      rigidBody.setLinearVelocity(this.physicsWorld, this.rigidBody, [velocity[0] + this.forward.x * power * 3, velocity[1], velocity[2] + this.forward.z * power * 3]);
-    }
     this.onBoost?.(kind);
   }
 
@@ -217,22 +213,18 @@ export class Vehicle {
       this.boost = Math.max(this.boost, 1.1); this.boostTime = Math.max(this.boostTime, 0.08);
     }
 
-    const top = BASE_TOP_SPEED * this.speedScale * (this.offRoad && this.boost === 0 ? 0.55 : 1) * (this.drifting ? 0.97 : 1);
-    if (this.boost > 0) this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, top + this.boost, delta * 4);
-    else if (throttle < 0 && this.linearSpeed > 0.01) this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, 0, delta * 5);
-    else if (throttle === 0) this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, 0, delta * (stunned ? 4 : 0.6));
-    else {
-      const target = throttle > 0 ? throttle * top : throttle * top * 0.35;
-      this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, target, delta * (this.linearSpeed > target ? 1.2 : 1.1));
-    }
-
-    const steer = this.drifting ? this.driftDir * (0.5 + 0.45 * THREE.MathUtils.clamp(steerInput * this.driftDir, -1, 1)) : steerInput;
+    // Original handling, verbatim in normalised units (old top speed 1.5): only the top speed and boosts are new.
+    const scale = BASE_TOP_SPEED / OLD_TOP_SPEED;
+    const top = BASE_TOP_SPEED * this.speedScale * (this.offRoad && this.boost === 0 ? 0.6 : 1);
+    const normalised = this.linearSpeed / scale;
     const direction = Math.sign(this.linearSpeed) || Math.sign(throttle) || 1;
-    const grip = THREE.MathUtils.clamp(Math.abs(this.linearSpeed) / (BASE_TOP_SPEED * 0.25), 0.15, 1);
-    const highSpeed = 1 - 0.18 * THREE.MathUtils.clamp((this.linearSpeed - BASE_TOP_SPEED) / BASE_TOP_SPEED, 0, 1);
-    const turnRate = TURN_RATE * (this.drifting ? 1.25 : 1) * (this.airborne ? 0.4 : 1) * highSpeed;
-    this.angularSpeed = THREE.MathUtils.lerp(this.angularSpeed, -steer * grip * turnRate * direction, delta * (this.drifting ? 5 : 6));
+    const grip = THREE.MathUtils.clamp(Math.abs(normalised), 0.2, 1);
+    this.angularSpeed = THREE.MathUtils.lerp(this.angularSpeed, -steerInput * grip * 4 * (this.drifting ? DRIFT_TURN : 1) * direction, delta * 4);
     this.container.rotateY(this.angularSpeed * delta);
+    if (this.boost > 0) this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, top + this.boost, delta * 2);
+    else if (throttle < 0 && this.linearSpeed > 0.01) this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, 0, delta * 8);
+    else this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, throttle < 0 ? throttle / 2 * scale : throttle * top, delta * (throttle < 0 ? 2 : 0.5));
+    this.linearSpeed *= Math.max(0, 1 - delta * 0.03);
 
     if (this.rigidBody && this.physicsWorld) {
       if (!this.airborne) {
@@ -245,7 +237,7 @@ export class Vehicle {
       this.sphereVel.set(...this.rigidBody.motionProperties.linearVelocity);
       if (this.spherePos.y < -10) this.reset();
     }
-    this.acceleration = THREE.MathUtils.lerp(this.acceleration, this.linearSpeed + 0.25 * this.linearSpeed * Math.abs(this.linearSpeed), delta);
+    this.acceleration = THREE.MathUtils.lerp(this.acceleration, this.linearSpeed + 0.25 * this.linearSpeed * Math.abs(this.linearSpeed) / (BASE_TOP_SPEED / OLD_TOP_SPEED), delta);
     this.container.position.set(this.spherePos.x, this.spherePos.y - 0.5, this.spherePos.z);
     this.modelVelocity.subVectors(this.container.position, this.prevModelPos).divideScalar(Math.max(delta, 0.001)); this.prevModelPos.copy(this.container.position);
     this.updateVisuals(delta);
@@ -275,12 +267,8 @@ export class Vehicle {
 
   private updateDrift(delta: number, steer: number, held: boolean): void {
     if (!this.drifting) {
-      if (!held || Math.abs(steer) < 0.3 || this.linearSpeed < BASE_TOP_SPEED * 0.3 || this.airborne || this.spinTime > 0) return;
+      if (!held || Math.abs(steer) < 0.3 || this.linearSpeed < BASE_TOP_SPEED * 0.4 || this.airborne || this.spinTime > 0) return;
       this.drifting = true; this.driftDir = Math.sign(steer); this.driftCharge = 0; this.driftTier = 0;
-      if (this.rigidBody && this.physicsWorld) {
-        const velocity = this.rigidBody.motionProperties.linearVelocity;
-        rigidBody.setLinearVelocity(this.physicsWorld, this.rigidBody, [velocity[0], velocity[1] + 2.6, velocity[2]]);
-      }
       return;
     }
     if (held && this.linearSpeed >= BASE_TOP_SPEED * 0.2 && this.spinTime === 0) {
@@ -318,14 +306,16 @@ export class Vehicle {
 
   private updateVisuals(delta: number): void {
     if (this.bodyNode) {
-      this.bodyNode.rotation.x = lerpAngle(this.bodyNode.rotation.x, -(this.linearSpeed - this.acceleration) / 10, delta * 10);
-      this.bodyNode.rotation.z = lerpAngle(this.bodyNode.rotation.z, -(this.inputX / 8) * Math.min(this.linearSpeed, BASE_TOP_SPEED) / 1.5, delta * 5);
+      const scale = BASE_TOP_SPEED / OLD_TOP_SPEED;
+      this.bodyNode.rotation.x = lerpAngle(this.bodyNode.rotation.x, THREE.MathUtils.clamp(-(this.linearSpeed - this.acceleration) / scale / 6, -0.3, 0.3), delta * 10);
+      this.bodyNode.rotation.z = lerpAngle(this.bodyNode.rotation.z, -(this.inputX / 5) * Math.min(this.linearSpeed / scale, OLD_TOP_SPEED), delta * 5);
       this.bodyNode.position.y = THREE.MathUtils.lerp(this.bodyNode.position.y, 0.3, delta * 5);
     }
     if (this.spinTime > 0) this.visual.rotation.y += delta * 13;
     else this.visual.rotation.y = lerpAngle(this.visual.rotation.y, this.drifting ? -this.driftDir * 0.38 : 0, delta * 8);
     const horizontal = Math.max(Math.hypot(this.sphereVel.x, this.sphereVel.z), 1);
-    this.visual.rotation.x = lerpAngle(this.visual.rotation.x, THREE.MathUtils.clamp(-Math.atan2(this.sphereVel.y, horizontal) * 0.8, -0.5, 0.5), delta * 8);
+    const airPitch = this.airborne ? THREE.MathUtils.clamp(-Math.atan2(this.sphereVel.y, horizontal) * 0.6, -0.4, 0.4) : 0;
+    this.visual.rotation.x = lerpAngle(this.visual.rotation.x, airPitch, delta * 6);
     this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
     const spin = this.modelVelocity.dot(this.forward) * delta / this.wheelRadiusWorld;
     this.wheels.forEach((wheel) => { wheel.rotation.x = (wheel.rotation.x + spin) % (Math.PI * 2); });
