@@ -8,7 +8,6 @@ export type TrackPiece = (typeof TYPE_NAMES)[number];
 export type Orientation = 0 | 10 | 16 | 22;
 export type TrackCell = [x: number, z: number, kind: TrackPiece, orientation: Orientation];
 export type ModelMap = Record<string, THREE.Object3D>;
-type DecorationKind = 'decoration-empty' | 'decoration-forest' | 'decoration-tents';
 const instanceDummy = new THREE.Object3D();
 
 /** Port indices: 0 = -z, 1 = +x, 2 = +z, 3 = -x. */
@@ -37,12 +36,73 @@ export function routeToCells(route: string): TrackCell[] {
   return cells;
 }
 
-export const DEFAULT_ROUTE = 'N14 W6 N4 W8 S8 W6 N14 W8 S12 E2 S6 W2 S16 E8 N5 E6 S6 E14 N11';
+export const DEFAULT_ROUTE = 'N8 W4 N3 W6 S4 W5 N3 W4 S13 E4 S5 E5 N4 E4 S3 E6 N7';
 export const TRACK_CELLS: TrackCell[] = routeToCells(DEFAULT_ROUTE);
 
-export const DEFAULT_TRACK_ID = 'pine-grand-prix-v5';
+export const DEFAULT_TRACK_ID = 'pine-kart-circuit-v1';
 
 const roadUnit = CELL_RAW * GRID_SCALE;
+export const ROAD_HALF_WIDTH = (CELL_RAW / 2 - 1.1) * GRID_SCALE;
+export const ROAD_Y = -0.115;
+const CURVE_RADIUS = roadUnit / 2;
+const ASPHALT_INNER_RADIUS = CURVE_RADIUS - ROAD_HALF_WIDTH;
+const ASPHALT_OUTER_RADIUS = CURVE_RADIUS + ROAD_HALF_WIDTH;
+const RAIL_OFFSET = (CELL_RAW / 2 - 0.25) * GRID_SCALE;
+const RAIL_THICKNESS = 0.5 * GRID_SCALE;
+const RAIL_HEIGHT = 0.9;
+
+/** Evaluates the same quarter circle or straight surface used to draw the asphalt. */
+export function isOnAsphalt([gridX, gridZ, kind, orientation]: TrackCell, x: number, z: number): boolean {
+  const radians = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
+  const dx = x - (gridX + 0.5) * roadUnit;
+  const dz = z - (gridZ + 0.5) * roadUnit;
+  const localX = dx * Math.cos(radians) - dz * Math.sin(radians);
+  if (kind !== 'track-corner') return Math.abs(localX) <= ROAD_HALF_WIDTH;
+
+  const localZ = dx * Math.sin(radians) + dz * Math.cos(radians);
+  const radius = Math.hypot(localX + CURVE_RADIUS, localZ - CURVE_RADIUS);
+  return radius >= ASPHALT_INNER_RADIUS && radius <= ASPHALT_OUTER_RADIUS;
+}
+
+type RoadBarrier = {
+  x: number; z: number; yaw: number; length: number; width: number; height: number; corner: boolean; stripe: boolean;
+};
+
+/** Every visible barrier has a collider using its dimensions and its orientation. */
+export function forEachRoadBarrier(cells: TrackCell[], visit: (barrier: RoadBarrier) => void): void {
+  for (const [gridX, gridZ, kind, orientation] of cells) {
+    if (kind === 'track-bump') continue;
+    const yaw = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
+    const sine = Math.sin(yaw);
+    const cosine = Math.cos(yaw);
+    const centerX = (gridX + 0.5) * roadUnit;
+    const centerZ = (gridZ + 0.5) * roadUnit;
+    const add = (localX: number, localZ: number, rotation: number, length: number, stripe: boolean) => {
+      visit({
+        x: centerX + localX * cosine + localZ * sine,
+        z: centerZ - localX * sine + localZ * cosine,
+        yaw: yaw + rotation, length, width: RAIL_THICKNESS, height: RAIL_HEIGHT,
+        corner: kind === 'track-corner', stripe,
+      });
+    };
+
+    if (kind !== 'track-corner') {
+      for (const side of [-1, 1]) add(side * RAIL_OFFSET, 0, 0, roadUnit, false);
+      continue;
+    }
+
+    for (const side of [-1, 1]) {
+      const radius = CURVE_RADIUS + side * RAIL_OFFSET;
+      const segments = side > 0 ? 12 : 4;
+      const step = Math.PI / (segments * 2);
+      const length = 2 * (radius + RAIL_THICKNESS / 2) * Math.tan(step / 2);
+      for (let index = 0; index < segments; index += 1) {
+        const angle = (index + 0.5) * step;
+        add(-CURVE_RADIUS + Math.cos(angle) * radius, CURVE_RADIUS - Math.sin(angle) * radius, angle, length, index % 2 === 0);
+      }
+    }
+  }
+}
 
 export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: TrackCell[] | null): (elapsed: number, reducedMotion: boolean) => void {
   const trackGroup = new THREE.Group();
@@ -51,85 +111,132 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   const decorations = new THREE.Group();
   const cells = customCells ?? TRACK_CELLS;
   const roadCellKeys = new Set(cells.map(([x, z]) => `${x},${z}`));
+  const cornerKeys = new Set(cells.filter((cell) => cell[2] === 'track-corner').map(([x, z]) => `${x},${z}`));
   const raceDetails = new THREE.Group();
   raceDetails.name = 'race-surface-markings';
-  const paint = new THREE.MeshStandardMaterial({ color: 0xfff8e7, roughness: 0.9 });
-  const curbRed = new THREE.MeshStandardMaterial({ color: 0xd64137, roughness: 0.85 });
-  const asphalt = new THREE.MeshStandardMaterial({ color: 0x303b43, roughness: 0.98 });
-  const gravel = new THREE.MeshStandardMaterial({ color: 0x9c7853, roughness: 1 });
+  const paint = new THREE.MeshStandardMaterial({ color: 0xfff5dc, roughness: 0.9 });
+  const curbRed = new THREE.MeshStandardMaterial({ color: 0xeb5435, roughness: 0.85 });
+  const asphalt = new THREE.MeshStandardMaterial({ color: 0x344653, roughness: 0.93 });
+  const apron = new THREE.MeshStandardMaterial({ color: 0x657980, roughness: 0.98 });
+  const gravel = new THREE.MeshStandardMaterial({ color: 0xa5815f, roughness: 1 });
+  const railBase = new THREE.MeshStandardMaterial({ color: 0x26373e, roughness: 0.83 });
+  const rails = new THREE.MeshStandardMaterial({ color: 0x4d958c, roughness: 0.72 });
   const curbMaterials = [curbRed, paint];
-  const surfaceInstances = new Map<THREE.BufferGeometry, Map<THREE.Material | THREE.Material[], THREE.Matrix4[]>>();
-  const edge = (CELL_RAW / 2 - 1.1) * GRID_SCALE;
+  const surfaceInstances = new Map<THREE.BufferGeometry, Map<THREE.Material, THREE.Matrix4[]>>();
+  const addInstance = (geometry: THREE.BufferGeometry, material: THREE.Material, matrix: THREE.Matrix4) => {
+    let byMaterial = surfaceInstances.get(geometry);
+    if (!byMaterial) { byMaterial = new Map(); surfaceInstances.set(geometry, byMaterial); }
+    let matrices = byMaterial.get(material);
+    if (!matrices) { matrices = []; byMaterial.set(material, matrices); }
+    matrices.push(matrix);
+  };
+  const edge = ROAD_HALF_WIDTH;
+  const apronHalfWidth = RAIL_OFFSET - RAIL_THICKNESS / 2;
   const roadGeometry = new THREE.PlaneGeometry(edge * 2, roadUnit);
-  const edgeGeometry = new THREE.PlaneGeometry(0.09, roadUnit);
-  const curbGeometry = new THREE.PlaneGeometry(0.34, roadUnit / 8);
-  const shoulderGeometry = new THREE.PlaneGeometry(2.35, roadUnit);
-  const arcInner = 1.1 * GRID_SCALE;
-  const arcOuter = (CELL_RAW - 1.1) * GRID_SCALE;
+  const apronGeometry = new THREE.PlaneGeometry(apronHalfWidth * 2, roadUnit);
+  const edgeGeometry = new THREE.PlaneGeometry(0.12, roadUnit);
+  const curbGeometry = new THREE.PlaneGeometry(0.48, roadUnit / 8);
+  const shoulderGeometry = new THREE.PlaneGeometry(2.2, roadUnit);
+  const arcInner = ASPHALT_INNER_RADIUS;
+  const arcOuter = ASPHALT_OUTER_RADIUS;
   const arcRoad = new THREE.RingGeometry(arcInner, arcOuter, 32, 1, 0, Math.PI / 2);
-  const arcShoulder = new THREE.RingGeometry(arcOuter + 1.05, arcOuter + 3.4, 32, 1, 0, Math.PI / 2);
-  const arcEdges = [arcInner, arcOuter].map((radius) => new THREE.RingGeometry(radius - 0.045, radius + 0.045, 32, 1, 0, Math.PI / 2));
+  const arcApron = new THREE.RingGeometry(CURVE_RADIUS - apronHalfWidth, CURVE_RADIUS + apronHalfWidth, 32, 1, 0, Math.PI / 2);
+  const arcShoulder = new THREE.RingGeometry(CURVE_RADIUS + apronHalfWidth, CURVE_RADIUS + apronHalfWidth + 2.4, 32, 1, 0, Math.PI / 2);
+  const arcEdges = [arcInner, arcOuter].map((radius) => new THREE.RingGeometry(radius - 0.06, radius + 0.06, 32, 1, 0, Math.PI / 2));
   const arcCurbs = [arcInner - 0.32, arcOuter + 0.32].map((radius) => {
-    const geometry = new THREE.RingGeometry(Math.max(0.02, radius - 0.17), radius + 0.17, 32, 1, 0, Math.PI / 2);
-    geometry.clearGroups();
-    for (let index = 0; index < 8; index += 1) geometry.addGroup(index * 24, 24, index % 2);
-    return geometry;
+    return [0, 1].map((stripe) => {
+      const geometry = new THREE.RingGeometry(radius - 0.24, radius + 0.24, 32, 1, 0, Math.PI / 2);
+      // One batch per color avoids issuing a draw call for every painted segment.
+      const indices = geometry.index!;
+      const bandIndices: number[] = [];
+      for (let band = stripe; band < 8; band += 2) {
+        for (let index = 0; index < 24; index += 1) bandIndices.push(indices.getX(band * 24 + index));
+      }
+      geometry.setIndex(bandIndices);
+      return geometry;
+    });
   });
 
   for (const [gridX, gridZ, kind, orientation] of cells) {
-    const piece = placePiece(models, kind, gridX, gridZ, orientation);
-    if (piece) pieces.add(piece);
-    if (kind === 'track-bump') continue;
+    if (kind === 'track-bump') {
+      const piece = placePiece(models, kind, gridX, gridZ, orientation);
+      if (piece) pieces.add(piece);
+      continue;
+    }
     const surface = new THREE.Group();
-    surface.position.set((gridX + 0.5) * roadUnit, -0.112, (gridZ + 0.5) * roadUnit);
+    surface.position.set((gridX + 0.5) * roadUnit, ROAD_Y + 0.006, (gridZ + 0.5) * roadUnit);
     surface.rotation.y = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
     surface.updateMatrix();
-    const addPaint = (geometry: THREE.BufferGeometry, material: THREE.Material | THREE.Material[], x: number, y: number, z: number): void => {
+    const addPaint = (geometry: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number): void => {
       instanceDummy.rotation.set(-Math.PI / 2, 0, 0); instanceDummy.position.set(x, y, z); instanceDummy.updateMatrix();
-      let byMaterial = surfaceInstances.get(geometry);
-      if (!byMaterial) { byMaterial = new Map(); surfaceInstances.set(geometry, byMaterial); }
-      let matrices = byMaterial.get(material);
-      if (!matrices) { matrices = []; byMaterial.set(material, matrices); }
-      matrices.push(new THREE.Matrix4().multiplyMatrices(surface.matrix, instanceDummy.matrix));
+      addInstance(geometry, material, new THREE.Matrix4().multiplyMatrices(surface.matrix, instanceDummy.matrix));
     };
     if (kind === 'track-corner') {
-      addPaint(arcRoad, asphalt, -roadUnit / 2, -0.008, roadUnit / 2);
-      addPaint(arcShoulder, gravel, -roadUnit / 2, 0.012, roadUnit / 2);
-      for (const geometry of arcEdges) addPaint(geometry, paint, -roadUnit / 2, 0, roadUnit / 2);
-      for (const geometry of arcCurbs) addPaint(geometry, curbMaterials, -roadUnit / 2, 0.006, roadUnit / 2);
+      const arc = (geometry: THREE.BufferGeometry, material: THREE.Material, y: number) => addPaint(geometry, material, -CURVE_RADIUS, y, CURVE_RADIUS);
+      arc(arcApron, apron, 0);
+      arc(arcRoad, asphalt, 0.009);
+      arc(arcShoulder, gravel, 0);
+      for (const geometry of arcEdges) arc(geometry, paint, 0.014);
+      for (const row of arcCurbs) row.forEach((geometry, index) => arc(geometry, curbMaterials[index], 0.012));
     } else {
-      addPaint(roadGeometry, asphalt, 0, -0.008, 0);
+      addPaint(apronGeometry, apron, 0, 0, 0);
+      addPaint(roadGeometry, asphalt, 0, 0.009, 0);
+      const radians = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
+      const forwardX = Math.round(Math.sin(radians));
+      const forwardZ = Math.round(Math.cos(radians));
+      const nearBend = [-1, 1].some((direction) => cornerKeys.has(`${gridX + direction * forwardX},${gridZ + direction * forwardZ}`));
       for (const side of [-1, 1]) {
-        const radians = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
         const adjacentX = gridX + Math.round(side * Math.cos(radians));
         const adjacentZ = gridZ - Math.round(side * Math.sin(radians));
-        if (!roadCellKeys.has(`${adjacentX},${adjacentZ}`)) addPaint(shoulderGeometry, gravel, side * (edge + 2.05), 0.012, 0);
-        addPaint(edgeGeometry, paint, side * edge, 0, 0);
-        for (let index = 0; index < 8; index += 1) addPaint(curbGeometry, index % 2 === 0 ? curbRed : paint, side * (edge + 0.32), 0.006, -roadUnit / 2 + (index + 0.5) * roadUnit / 8);
+        if (!roadCellKeys.has(`${adjacentX},${adjacentZ}`)) addPaint(shoulderGeometry, gravel, side * (apronHalfWidth + 1.1), 0, 0);
+        addPaint(edgeGeometry, paint, side * edge, 0.014, 0);
+        // Paint the full red/white curb on bends, with a calmer edge down straights.
+        if (nearBend) {
+          for (let index = 0; index < 8; index += 1) {
+            addPaint(curbGeometry, curbMaterials[index % 2], side * (edge + 0.32), 0.012, -roadUnit / 2 + (index + 0.5) * roadUnit / 8);
+          }
+        }
       }
     }
     if (kind === 'track-finish') {
       const checkerGeometry = new THREE.PlaneGeometry(edge / 8, 0.35);
       for (let column = 0; column < 16; column += 1) {
-        for (let row = 0; row < 2; row += 1) addPaint(checkerGeometry, (column + row) % 2 === 0 ? paint : asphalt, -edge + (column + 0.5) * edge / 8, 0.012, (row - 0.5) * 0.35);
+        for (let row = 0; row < 2; row += 1) addPaint(checkerGeometry, (column + row) % 2 === 0 ? paint : railBase, -edge + (column + 0.5) * edge / 8, 0.02, (row - 0.5) * 0.35);
       }
       const gridCrossbar = new THREE.PlaneGeometry(0.95, 0.075);
       const gridSide = new THREE.PlaneGeometry(0.075, 0.55);
       for (let row = 0; row < 3; row += 1) {
         for (const side of [-1, 1]) {
           const z = -1.2 - row * 0.9 + (side === -1 ? 0 : 0.35);
-          addPaint(gridCrossbar, paint, side * 1.35, 0.012, z);
-          addPaint(gridSide, paint, side * 1.35 - 0.44, 0.012, z - 0.24);
-          addPaint(gridSide, paint, side * 1.35 + 0.44, 0.012, z - 0.24);
+          addPaint(gridCrossbar, paint, side * 1.35, 0.02, z);
+          addPaint(gridSide, paint, side * 1.35 - 0.44, 0.02, z - 0.24);
+          addPaint(gridSide, paint, side * 1.35 + 0.44, 0.02, z - 0.24);
         }
       }
     }
   }
+  const railGeometry = new THREE.BoxGeometry(1, 1, 1);
+  forEachRoadBarrier(cells, ({ x, z, yaw, width, height, length, corner, stripe }) => {
+    const block = (material: THREE.Material, y: number, sizeY: number, sizeX: number): void => {
+      instanceDummy.position.set(x, y, z);
+      instanceDummy.rotation.set(0, yaw, 0);
+      instanceDummy.scale.set(sizeX, sizeY, length);
+      instanceDummy.updateMatrix();
+      addInstance(railGeometry, material, instanceDummy.matrix.clone());
+    };
+    const capHeight = corner ? 0.21 : 0.12;
+    const baseHeight = height - capHeight;
+    block(railBase, ROAD_Y + baseHeight / 2, baseHeight, width);
+    block(corner ? (stripe ? curbRed : paint) : rails, ROAD_Y + baseHeight + capHeight / 2, capHeight, width);
+  });
+  instanceDummy.scale.setScalar(1);
   for (const [geometry, materials] of surfaceInstances) {
     for (const [material, matrices] of materials) {
       const instances = new THREE.InstancedMesh(geometry, material, matrices.length);
       matrices.forEach((matrix, index) => instances.setMatrixAt(index, matrix));
-      instances.receiveShadow = true; raceDetails.add(instances);
+      instances.castShadow = geometry === railGeometry;
+      instances.receiveShadow = true;
+      raceDetails.add(instances);
     }
   }
   scene.add(raceDetails);
@@ -139,7 +246,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   guideShape.lineTo(-0.18, 0.45); guideShape.lineTo(0.18, 0.45); guideShape.lineTo(0.18, 0.12);
   guideShape.lineTo(0.46, 0.12); guideShape.closePath();
   const guideGeometry = new THREE.ShapeGeometry(guideShape);
-  const guideMaterials = Array.from({ length: 3 }, () => new THREE.MeshBasicMaterial({ color: 0xf6cd65, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide }));
+  const guideMaterials = Array.from({ length: 3 }, () => new THREE.MeshBasicMaterial({ color: 0xffc654, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide }));
   const guides = new THREE.Group(); guides.name = 'animated-track-guidance';
   cells.forEach((cell, index) => {
     const isCornerApproach = cell[2] === 'track-corner';
@@ -173,9 +280,6 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   const emptyPositions: number[] = [];
   const forestPositions: number[] = [];
   const tentPositions: number[] = [];
-  const buckets: Record<DecorationKind, number[]> = {
-    'decoration-empty': emptyPositions, 'decoration-forest': forestPositions, 'decoration-tents': tentPositions,
-  };
 
   const hash = (gridX: number, gridZ: number): number => {
     let value = gridX * 374761393 + gridZ * 668265263;
@@ -252,9 +356,9 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
 
   const tabletop = new THREE.Mesh(
     new THREE.BoxGeometry((maxX - minX + padding * 2 + 1) * roadUnit + 1, 1.6, (maxZ - minZ + padding * 2 + 1) * roadUnit + 1),
-    new THREE.MeshStandardMaterial({ color: 0x254b52, roughness: 0.72 }),
+    new THREE.MeshStandardMaterial({ color: 0x355d56, roughness: 0.9 }),
   );
-  tabletop.position.set((minX + maxX + 1) * roadUnit / 2, -1, (minZ + maxZ + 1) * roadUnit / 2);
+  tabletop.position.set((minX + maxX + 1) * roadUnit / 2, ROAD_Y - 0.82, (minZ + maxZ + 1) * roadUnit / 2);
   tabletop.receiveShadow = true;
   scene.add(tabletop);
   const room = new THREE.Mesh(new THREE.PlaneGeometry(800, 800), new THREE.MeshStandardMaterial({ color: 0xd9e5dc, roughness: 1 }));
@@ -268,27 +372,58 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   const flagPanelGeometry = new THREE.PlaneGeometry(0.34, 0.35);
   const flagMaterials = [new THREE.MeshStandardMaterial({ color: 0xe7492e, side: THREE.DoubleSide }), new THREE.MeshStandardMaterial({ color: 0xf6cd65, side: THREE.DoubleSide })];
   const flagTips: Array<{ hinge: THREE.Group; phase: number }> = [];
-  for (const [gridX, gridZ, kind, orientation] of cells) {
+  const checkBoard = new THREE.BoxGeometry(2.8, 0.82, 0.14);
+  const turnMark = new THREE.Shape();
+  turnMark.moveTo(-0.2, 0.27); turnMark.lineTo(0.19, 0.27); turnMark.lineTo(0.42, 0);
+  turnMark.lineTo(0.19, -0.27); turnMark.lineTo(-0.2, -0.27); turnMark.lineTo(0.03, 0); turnMark.closePath();
+  const turnMarkGeometry = new THREE.ShapeGeometry(turnMark);
+  const turnMarkMaterial = new THREE.MeshBasicMaterial({ color: 0xffdc62, side: THREE.DoubleSide });
+  for (const [index, [gridX, gridZ, kind, orientation]] of cells.entries()) {
     if (kind !== 'track-corner') continue;
     const radians = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
     const corner = new THREE.Group();
     corner.position.set((gridX + 0.5) * roadUnit, 0, (gridZ + 0.5) * roadUnit);
     corner.rotation.y = radians;
-    for (let index = 0; index <= 4; index += 1) {
-      const angle = -index * Math.PI / 8;
-      const marker = new THREE.Mesh(markerGeometry, markerMaterial);
-      marker.position.set((-CELL_RAW / 2 + Math.cos(angle) * (CELL_RAW - 0.65)) * GRID_SCALE, 0.4, (CELL_RAW / 2 + Math.sin(angle) * (CELL_RAW - 0.65)) * GRID_SCALE);
-      const cap = new THREE.Mesh(capGeometry, markerCap); cap.position.y = 0.4; marker.add(cap); corner.add(marker);
-      if (index === 2) {
-        const pole = new THREE.Mesh(flagPoleGeometry, markerCap);
-        pole.position.set(marker.position.x, 1.35, marker.position.z); corner.add(pole);
-        const flag = new THREE.Group(); flag.position.set(marker.position.x, 1.82, marker.position.z);
-        const fixed = new THREE.Mesh(flagPanelGeometry, flagMaterials[0]); fixed.position.x = 0.17; flag.add(fixed);
-        const hinge = new THREE.Group(); hinge.name = 'marshal-flag-tip'; hinge.position.x = 0.34;
-        const tip = new THREE.Mesh(flagPanelGeometry, flagMaterials[1]); tip.position.x = 0.17; hinge.add(tip); flag.add(hinge);
-        corner.add(flag); flagTips.push({ hinge, phase: flagTips.length * 0.8 });
+    const sign = new THREE.Group();
+    const signRadius = (CURVE_RADIUS + RAIL_OFFSET + 0.5) * Math.SQRT1_2;
+    sign.position.set(-CURVE_RADIUS + signRadius, 1.35, CURVE_RADIUS - signRadius);
+    const previous = cells[(index + cells.length - 1) % cells.length];
+    const next = cells[(index + 1) % cells.length];
+    const inX = gridX - previous[0];
+    const inZ = gridZ - previous[1];
+    const outX = next[0] - gridX;
+    const outZ = next[1] - gridZ;
+    const turn = inX * outZ - inZ * outX;
+    const directionKnown = Math.abs(inX) + Math.abs(inZ) === 1 && Math.abs(outX) + Math.abs(outZ) === 1 && Math.abs(turn) === 1;
+    sign.rotation.y = directionKnown ? Math.atan2(-inX, -inZ) - radians : -Math.PI / 4;
+    const backing = new THREE.Mesh(checkBoard, railBase);
+    sign.add(backing);
+    if (directionKnown) {
+      for (const x of [-0.95, 0, 0.95]) {
+        const arrow = new THREE.Mesh(turnMarkGeometry, turnMarkMaterial);
+        arrow.scale.x = turn;
+        arrow.position.set(x, 0, 0.075);
+        sign.add(arrow);
       }
     }
+    for (const x of [-0.99, 0.99]) {
+      const marker = new THREE.Mesh(markerGeometry, markerMaterial);
+      marker.position.set(x, -0.89, 0);
+      const cap = new THREE.Mesh(capGeometry, markerCap);
+      cap.position.y = 0.41;
+      marker.add(cap);
+      sign.add(marker);
+    }
+    corner.add(sign);
+    const pole = new THREE.Mesh(flagPoleGeometry, markerCap);
+    pole.position.copy(sign.position).add(new THREE.Vector3(0, 0.36, 0));
+    corner.add(pole);
+    const flag = new THREE.Group();
+    flag.position.copy(sign.position).add(new THREE.Vector3(0, 0.91, 0));
+    const fixed = new THREE.Mesh(flagPanelGeometry, flagMaterials[0]); fixed.position.x = 0.17; flag.add(fixed);
+    const hinge = new THREE.Group(); hinge.name = 'marshal-flag-tip'; hinge.position.x = 0.34;
+    const tip = new THREE.Mesh(flagPanelGeometry, flagMaterials[1]); tip.position.x = 0.17; hinge.add(tip); flag.add(hinge);
+    corner.add(flag); flagTips.push({ hinge, phase: flagTips.length * 0.8 });
     scene.add(corner);
   }
   if (!flagTips.length) { flagPoleGeometry.dispose(); flagPanelGeometry.dispose(); flagMaterials.forEach((material) => material.dispose()); }
@@ -299,14 +434,16 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     gate.position.set((finish[0] + 0.5) * roadUnit, 0, (finish[1] + 0.5) * roadUnit);
     gate.rotation.y = THREE.MathUtils.degToRad(ORIENT_DEG[finish[3]]);
     const beamMaterial = new THREE.MeshStandardMaterial({ color: 0x193b43, roughness: 0.65 });
-    const postGeometry = new THREE.BoxGeometry(0.22, 3.8, 0.22);
-    for (const side of [-1, 1]) { const post = new THREE.Mesh(postGeometry, beamMaterial); post.position.set(side * 3.2, 1.9, 0); gate.add(post); }
-    const banner = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.7, 0.24), beamMaterial); banner.position.y = 3.45; gate.add(banner);
-    const checkerGeometry = new THREE.BoxGeometry(0.4, 0.3, 0.27);
+    const postGeometry = new THREE.BoxGeometry(0.3, 3.8, 0.3);
+    const span = RAIL_OFFSET + 0.26;
+    for (const side of [-1, 1]) { const post = new THREE.Mesh(postGeometry, beamMaterial); post.position.set(side * span, 1.9, 0); gate.add(post); }
+    const banner = new THREE.Mesh(new THREE.BoxGeometry(span * 2 + 0.28, 0.76, 0.25), beamMaterial); banner.position.y = 3.45; gate.add(banner);
+    const checkerWidth = span / 8;
+    const checkerGeometry = new THREE.BoxGeometry(checkerWidth, 0.3, 0.27);
     for (let column = 0; column < 16; column += 1) {
       for (let row = 0; row < 2; row += 1) {
         if ((column + row) % 2 !== 0) continue;
-        const checker = new THREE.Mesh(checkerGeometry, markerCap); checker.position.set((column - 7.5) * 0.4, 3.3 + row * 0.3, 0); gate.add(checker);
+        const checker = new THREE.Mesh(checkerGeometry, markerCap); checker.position.set((column - 7.5) * checkerWidth, 3.3 + row * 0.3, 0); gate.add(checker);
       }
     }
     const arrowGeometry = new THREE.ConeGeometry(0.18, 0.5, 3);

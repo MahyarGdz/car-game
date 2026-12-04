@@ -1,12 +1,12 @@
 import * as THREE from 'three';
-import { CELL_RAW, GRID_SCALE, TRACK_CELLS, type TrackCell } from './Track';
+import { CELL_RAW, GRID_SCALE, ROAD_HALF_WIDTH, ROAD_Y, TRACK_CELLS, isOnAsphalt, type TrackCell } from './Track';
 
 type Point = { x: number; z: number };
 const DIRS: Array<[number, number]> = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const dirIndex = (dx: number, dz: number): number => DIRS.findIndex(([x, z]) => x === dx && z === dz);
-export const GROUND_Y = -0.115;
+export const GROUND_Y = ROAD_Y;
 export const UNIT = CELL_RAW * GRID_SCALE;
-export const ROAD_HALF_WIDTH = (CELL_RAW / 2 - 1.1) * GRID_SCALE;
+export { ROAD_HALF_WIDTH };
 const CORNER_LINE_RADIUS = (CELL_RAW / 2) * GRID_SCALE;
 
 export type PathNode = {
@@ -58,6 +58,12 @@ export class TrackPath {
     return this.lookup.get(`${Math.floor(x / UNIT)},${Math.floor(z / UNIT)}`) ?? null;
   }
 
+  /** Includes asphalt but excludes the shoulder inside a road tile's grid footprint. */
+  isOnRoad(x: number, z: number): boolean {
+    const index = this.indexAt(x, z);
+    return index !== null && isOnAsphalt(this.nodes[index].cell, x, z);
+  }
+
   /** Continuous progress inside one lap: node index plus fraction from entry to exit edge. */
   progressAt(x: number, z: number, index: number): number {
     const { entry, exit } = this.nodes[index];
@@ -87,7 +93,8 @@ export class TrackPath {
 
   private placeFeatures(): void {
     const count = this.length;
-    let index = 1; let longRun = 0;
+    let index = 1;
+    let lastRampIndex = -Infinity;
     while (index < count) {
       if (this.nodes[index].corner || this.nodes[index].cell[2] !== 'track-straight') { index += 1; continue; }
       const start = index;
@@ -96,8 +103,10 @@ export class TrackPath {
       const nearGrid = (at: number) => at >= count - 3;
       const heading = this.nodes[start].heading;
       let rampAt = -1;
-      if (length >= 10 && longRun++ % 2 === 0) {
-        rampAt = start + Math.floor(length / 2);
+      const midpoint = start + Math.floor(length / 2);
+      if (length >= 7 && midpoint - lastRampIndex >= 16 && !nearGrid(midpoint)) {
+        rampAt = midpoint;
+        lastRampIndex = rampAt;
         const { center } = this.nodes[rampAt];
         this.ramps.push({ x: center.x, z: center.z, heading, length: UNIT * 0.7, width: ROAD_HALF_WIDTH * 2, height: 1.5 });
       }

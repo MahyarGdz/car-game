@@ -4,9 +4,9 @@ import { MotionType, addBroadphaseLayer, addObjectLayer, box, createWorld, creat
 import { buildRampColliders, buildWallColliders, createSphereBody } from './racing/Physics';
 import * as THREE from 'three';
 import { ItemSystem } from './racing/Items';
-import { Race } from './racing/Race';
-import { GROUND_Y, TrackPath } from './racing/TrackPath';
-import { Vehicle } from './racing/Vehicle';
+import { COUNTDOWN_SECONDS, Race } from './racing/Race';
+import { GROUND_Y, TrackPath, UNIT } from './racing/TrackPath';
+import { MAX_PLAYER_SPEED, Vehicle } from './racing/Vehicle';
 
 test('AI karts drive the real colliders: laps complete, few respawns, fast but bounded speed', () => {
   registerAll();
@@ -41,7 +41,8 @@ test('AI karts drive the real colliders: laps complete, few respawns, fast but b
   let pickups = 0; let uses = 0;
   items.onEvent = (event) => { if (event.kind === 'pickup') pickups += 1; if (event.kind === 'use') uses += 1; };
   const listener = { onContactAdded() {} };
-  for (let frame = 0; frame < 60 * 150; frame += 1) {
+  const lapBudget = COUNTDOWN_SECONDS + path.length * UNIT / 8;
+  for (let frame = 0; frame < 60 * lapBudget; frame += 1) {
     updateWorld(world, listener, 1 / 60);
     race.update(1 / 60, { x: 0, z: 0, touchActive: false });
     items.update(1 / 60, race, frame / 60);
@@ -53,7 +54,7 @@ test('AI karts drive the real colliders: laps complete, few respawns, fast but b
   const laps = race.racers.map((racer) => racer.lapsDone);
   assert.ok(laps.every((done) => done >= 1), `every kart completes a lap: ${laps}`);
   assert.ok(respawns <= 8, `respawns stay rare: ${respawns}`);
-  assert.ok(topSpeed > 30 && topSpeed < 90, `top speed ${topSpeed.toFixed(1)} m/s is fast but bounded`);
+  assert.ok(topSpeed > 16 && topSpeed < MAX_PLAYER_SPEED, `top speed ${topSpeed.toFixed(1)} m/s reflects a bounded arcade boost`);
   assert.ok(airborne > 0, 'ramps launch karts');
   assert.ok(boosts > 0, 'pads, drifts or landings pay boosts');
   assert.ok(pickups > 4 && uses > 2, `AI collects and fires items: ${pickups}/${uses}`);

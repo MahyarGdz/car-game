@@ -3,8 +3,8 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { addBroadphaseLayer, addObjectLayer, createWorld, createWorldSettings, enableCollision, registerAll, type World } from 'crashcat';
 import { buildRampColliders, buildWallColliders } from './racing/Physics';
-import { GROUND_Y, TrackPath } from './racing/TrackPath';
-import { buildTrack, CELL_RAW, GRID_SCALE, TRACK_CELLS } from './racing/Track';
+import { GROUND_Y, ROAD_HALF_WIDTH, TrackPath, UNIT } from './racing/TrackPath';
+import { buildTrack, CELL_RAW, GRID_SCALE, ORIENT_DEG, TRACK_CELLS } from './racing/Track';
 
 test('off-road details stay outside the circuit and motion can be disabled', () => {
   const scene = new THREE.Scene();
@@ -65,4 +65,26 @@ test('the default route places ramps, boost pads and item rows on straights, wit
   const walls = world.bodies.pool.length;
   buildRampColliders(world, path);
   assert.equal(world.bodies.pool.length, walls + path.ramps.length);
+});
+
+test('grip follows the painted surface through bends and excludes shoulders within a tile', () => {
+  const path = new TrackPath(null);
+  assert.equal(path.isOnRoad(path.nodes[0].center.x + ROAD_HALF_WIDTH + 0.3, path.nodes[0].center.z), false);
+  assert.equal(path.isOnRoad(10_000, 10_000), false);
+  for (const node of path.nodes) {
+    assert.ok(path.isOnRoad(node.waypoint.x, node.waypoint.z), 'The racing line stays on asphalt');
+    if (!node.corner) continue;
+
+    const yaw = THREE.MathUtils.degToRad(ORIENT_DEG[node.cell[3]]);
+    const toWorld = (x: number, z: number) => ({
+      x: node.center.x + x * Math.cos(yaw) + z * Math.sin(yaw),
+      z: node.center.z - x * Math.sin(yaw) + z * Math.cos(yaw),
+    });
+    const seam = toWorld(0, UNIT / 2 - 0.01);
+    const outerApron = toWorld(UNIT / 2 - 0.05, -UNIT / 2 + 0.05);
+    const innerApron = toWorld(-UNIT / 2 + 0.05, UNIT / 2 - 0.05);
+    assert.ok(path.isOnRoad(seam.x, seam.z), 'The bend joins the adjacent straight in the center of the port');
+    assert.equal(path.isOnRoad(outerApron.x, outerApron.z), false);
+    assert.equal(path.isOnRoad(innerApron.x, innerApron.z), false);
+  }
 });

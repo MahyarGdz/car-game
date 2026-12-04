@@ -4,20 +4,24 @@ import { automaticGear, engineRpm, RPM_IDLE, type Gear } from './Transmission';
 import { GROUND_Y } from './TrackPath';
 
 /** Pace is expressed in drive units; the rigid body travels in metres per second. */
-export const BASE_TOP_SPEED = 2.8;
+export const BASE_TOP_SPEED = 1.8;
 export const MAX_BOOST = 3.1;
-const DRIVE_SPEED = 13.5;
-const REVERSE_SPEED = 9;
-const NITRO_BOOST = 1.25;
-export const MAX_PLAYER_SPEED = (BASE_TOP_SPEED + MAX_BOOST + NITRO_BOOST) * DRIVE_SPEED;
-const NITRO_DRAIN = 0.33;
-const HOP_SPEED = 2.3;
-const DRIFT_ENTRY_SPEED = 10;
-const DRIFT_EXIT_SPEED = 5;
+const ORIGINAL_TOP_SPEED = 1.5;
+const BOOST_DRIVE_SCALE = 0.26;
+const MAX_BOOST_DRIVE = 0.65;
+const NITRO_BOOST_DRIVE = 0.57;
+const ROAD_SPEED_PER_DRIVE_UNIT = 10.45;
+/** Includes headroom above the flat-road boost pace for scoring checks. */
+export const MAX_PLAYER_SPEED = 27;
+const NITRO_DRAIN = 0.24;
+const NITRO_MIN_FORWARD_SPEED = 1.25;
+const HOP_SPEED = 1.5;
+const DRIFT_ENTRY_SPEED = 6;
+const DRIFT_EXIT_SPEED = 3;
 const GROUND_CLEARANCE = 0.15;
 const SHIFT_DWELL = 0.7;
 const TIRE_RADIUS = 0.355;
-const AUDIO_SPEED_SCALE = 0.36;
+const WHEEL_SPEED_PER_DRIVE_UNIT = 8.85;
 /** Seconds of drift charge needed for each mini-turbo tier, and the boost it pays [power, seconds]. */
 export const DRIFT_TIERS = [0.55, 1.2, 2] as const;
 const DRIFT_BOOSTS: ReadonlyArray<readonly [number, number]> = [[0.9, 0.7], [1.3, 1], [1.8, 1.4]];
@@ -68,6 +72,8 @@ export class Vehicle {
   boostTime = 0;
   nitro = 0.4;
   nitroActive = false;
+  get nitroThrust(): number { return this.nitroPressure; }
+  get boostIntensity(): number { return this.driveBonus / MAX_BOOST_DRIVE; }
   drifting = false;
   driftDir = 0;
   driftCharge = 0;
@@ -78,11 +84,14 @@ export class Vehicle {
   shieldTime = 0;
   item: ItemKind | null = null;
   private shiftCooldown = 0;
-  private transmissionSpeed = 0;
+  private nitroPressure = 0;
+  private driveBonus = 0;
+  private recoveringFromBoost = false;
   private driftHeld = false;
   private hopTime = 0;
   private wheelRadiusWorld = TIRE_RADIUS;
   private readonly forward = new THREE.Vector3();
+  private readonly right = new THREE.Vector3();
   private readonly steeringPivots: THREE.Group[] = [];
   private flames: THREE.Mesh<THREE.ConeGeometry, THREE.MeshBasicMaterial>[] = [];
   private sparks: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>[] = [];
@@ -94,6 +103,7 @@ export class Vehicle {
     this.spherePos.set(...spawn);
     this.prevModelPos.set(spawn[0], spawn[1] - 0.5, spawn[2]);
     this.container.rotation.y = spawnAngle;
+    this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
     this.container.add(this.visual);
   }
 
@@ -127,7 +137,7 @@ export class Vehicle {
       wheel.position.set(0, 0, 0);
       this.steeringPivots.push(pivot);
     }
-    this.addDetails();
+    if (vehicleModel.userData.hasIntegratedBodywork !== true) this.addDetails();
     this.addEffects(vehicleModel);
     return this.container;
   }
@@ -199,7 +209,8 @@ export class Vehicle {
 
   spinOut(duration: number): boolean {
     if (this.shieldTime > 0) { this.shieldTime = 0; return false; }
-    this.spinTime = duration; this.drifting = false; this.driftCharge = 0; this.driftTier = 0; this.boost = 0; this.boostTime = 0; this.nitroActive = false;
+    this.spinTime = duration; this.drifting = false; this.driftCharge = 0; this.driftTier = 0;
+    this.cancelBoost();
     return true;
   }
 
@@ -213,14 +224,10 @@ export class Vehicle {
 
     const body = this.rigidBody;
     const world = this.physicsWorld;
-    if (body && world) {
-      this.spherePos.set(...body.position);
-      this.sphereVel.set(...body.motionProperties.linearVelocity);
-      if (this.spherePos.y < -10) { this.reset(); return; }
-    }
-    this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
-    const roadSpeed = body && world ? this.sphereVel.dot(this.forward) : this.linearSpeed * DRIVE_SPEED;
+    if (body) this.spherePos.set(...body.position);
     this.updateAir(delta);
+    if (body) this.sphereVel.set(...body.motionProperties.linearVelocity);
+    const roadSpeed = body ? this.sphereVel.dot(this.forward) : this.linearSpeed * WHEEL_SPEED_PER_DRIVE_UNIT;
     const driftHeld = input.drift === true;
     this.updateDrift(delta, roadSpeed, driftHeld);
     const hop = driftHeld && !this.driftHeld && !stunned && !this.airborne && roadSpeed >= DRIFT_ENTRY_SPEED;
@@ -229,68 +236,103 @@ export class Vehicle {
       this.airborne = true;
       this.hopTime = 0.13;
     }
-    this.nitroActive = input.nitro === true && this.nitro > 0 && !stunned && this.inputZ >= 0;
-    const fullNitroCost = delta * NITRO_DRAIN;
-    const nitroSpent = this.nitroActive ? Math.min(this.nitro, fullNitroCost) : 0;
-    const nitroPower = NITRO_BOOST * nitroSpent / Math.max(Number.EPSILON, fullNitroCost);
-    this.nitro -= nitroSpent;
-
+    if (stunned || this.inputZ < 0) this.cancelBoost();
+    else this.updateNitro(delta, input.nitro === true, roadSpeed);
     this.updateHeading(delta, roadSpeed);
-    const forwardSpeed = body && world ? this.sphereVel.dot(this.forward) : roadSpeed;
-    const power = stunned || this.inputZ < 0 ? 0 : this.boost + nitroPower;
-    const motorSpeed = this.driveSpeed(delta, forwardSpeed, power, stunned);
-    this.linearSpeed = (body && world ? forwardSpeed : motorSpeed) / DRIVE_SPEED;
-    this.acceleration = THREE.MathUtils.damp(this.acceleration, (motorSpeed - forwardSpeed) / Math.max(delta, 0.001), 9, delta);
+    this.updateMotor(delta, stunned);
 
     if (body && world) {
-      // Start with post-contact velocity. Damp only sideways travel and keep the solver's vertical motion.
-      const { x, z } = this.forward;
-      const sideways = this.sphereVel.x * z - this.sphereVel.z * x;
-      const grip = this.airborne ? 0 : this.drifting ? 5.8 : this.offRoad ? 8 : 24;
-      const lateralSpeed = sideways * Math.exp(-grip * delta);
-      rigidBody.setLinearVelocity(world, body, [motorSpeed * x + lateralSpeed * z, hop ? HOP_SPEED : this.sphereVel.y, motorSpeed * z - lateralSpeed * x]);
+      // Drive the sphere through torque so surface contact and momentum determine its actual travel.
+      this.right.set(1, 0, 0).applyQuaternion(this.container.quaternion).setY(0).normalize();
+      const angular = body.motionProperties.angularVelocity;
+      const drive = (this.linearSpeed - this.boostDrag(roadSpeed)) * 100 * delta;
+      rigidBody.setAngularVelocity(world, body, [angular[0] + this.right.x * drive, angular[1], angular[2] + this.right.z * drive]);
+      if (hop) rigidBody.setLinearVelocity(world, body, [this.sphereVel.x, HOP_SPEED, this.sphereVel.z]);
+      if (this.spherePos.y < -10) { this.reset(); return; }
     }
+    this.acceleration = THREE.MathUtils.lerp(this.acceleration, this.linearSpeed + 0.25 * this.linearSpeed * Math.abs(this.linearSpeed), delta);
     this.spinTime = Math.max(0, this.spinTime - delta);
     this.container.position.set(this.spherePos.x, this.spherePos.y - 0.5, this.spherePos.z);
     this.modelVelocity.subVectors(this.container.position, this.prevModelPos).divideScalar(Math.max(delta, 0.001)); this.prevModelPos.copy(this.container.position);
-    this.updateVisuals(delta, power);
-    const direction = Math.sign(roadSpeed);
-    const traveled = this.modelVelocity.dot(this.forward) * direction;
-    const transmissionSpeed = body && world ? THREE.MathUtils.clamp(traveled, 0, Math.abs(roadSpeed)) * direction : motorSpeed;
-    this.updateTransmission(delta, transmissionSpeed, motorSpeed, power > 0);
+    this.updateVisuals(delta);
+    this.updateTransmission(delta, this.driveBonus > 0);
   }
 
-  private updateHeading(delta: number, speed: number): void {
-    const direction = Math.sign(speed) || Math.sign(this.inputZ) || 1;
-    const steer = this.drifting ? THREE.MathUtils.clamp(this.driftDir * 0.4 + this.inputX * 0.75, -1, 1) : this.inputX;
-    const lowSpeedSteering = THREE.MathUtils.clamp(Math.abs(speed) / 14, 0.22, 1);
-    const highSpeedSteering = 1 - 0.42 * THREE.MathUtils.smoothstep(Math.abs(speed), 25, 82);
-    const turnRate = 4.6 * lowSpeedSteering * highSpeedSteering * (this.drifting ? 1.24 : 1);
-    this.angularSpeed = THREE.MathUtils.damp(this.angularSpeed, -steer * direction * turnRate, this.airborne ? 4 : 14, delta);
-    this.container.rotateY(this.angularSpeed * delta * (this.airborne ? 0.45 : 1));
+  private cancelBoost(): void {
+    this.boost = 0;
+    this.boostTime = 0;
+    this.nitroActive = false;
+    this.nitroPressure = 0;
+    this.driveBonus = 0;
+    this.recoveringFromBoost = false;
+  }
+
+  private updateNitro(delta: number, held: boolean, roadSpeed: number): void {
+    const cost = delta * NITRO_DRAIN;
+    const canFire = held && this.inputZ > 0 && this.linearSpeed > 0 && roadSpeed >= NITRO_MIN_FORWARD_SPEED && !this.offRoad && !this.airborne;
+    const spent = canFire ? Math.min(this.nitro, cost) : 0;
+    this.nitro -= spent;
+    this.nitroActive = spent > 0;
+    const turning = this.drifting ? 0.52 : 1 - 0.35 * Math.abs(this.inputX);
+    const targetPressure = cost > 0 ? spent / cost * turning : 0;
+    this.nitroPressure = THREE.MathUtils.damp(this.nitroPressure, targetPressure, this.nitroActive ? 17 : 14, delta);
+    if (!this.nitroActive && this.nitroPressure < 0.02) this.nitroPressure = 0;
+    this.driveBonus = Math.min(MAX_BOOST_DRIVE, this.boost * BOOST_DRIVE_SCALE + this.nitroPressure * NITRO_BOOST_DRIVE);
+    if (this.driveBonus > 0) this.recoveringFromBoost = true;
+  }
+
+  private boostDrag(roadSpeed: number): number {
+    if (!this.recoveringFromBoost || this.airborne) return 0;
+    // Let rolling momentum run down after the burst without carrying its top speed into the next bend.
+    const pace = (BASE_TOP_SPEED * this.speedScale + this.driveBonus) * ROAD_SPEED_PER_DRIVE_UNIT * (this.offRoad ? 0.6 : 1);
+    const overspeed = Math.max(0, roadSpeed - pace - 0.35);
+    if (this.driveBonus === 0 && overspeed === 0) this.recoveringFromBoost = false;
+    return Math.min(0.65, overspeed * 0.19);
+  }
+
+  private updateHeading(delta: number, roadSpeed: number): void {
+    const direction = Math.sign(this.linearSpeed) || Math.sign(this.inputZ) || 1;
+    const steeringSpeed = this.linearSpeed > 0 ? this.linearSpeed * ORIGINAL_TOP_SPEED / BASE_TOP_SPEED : -this.linearSpeed;
+    const grip = THREE.MathUtils.clamp(steeringSpeed, 0.2, 1);
+    const steer = this.drifting ? this.driftDir * 0.24 + this.inputX * 0.76 : this.inputX;
+    let targetYaw = -steer * grip * 4 * direction;
+    if (this.drifting) {
+      targetYaw *= 1.18;
+      const lateral = this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x;
+      const slipAngle = Math.atan2(lateral, roadSpeed);
+      // Limit turning farther away from the kart's movement, while preserving countersteer.
+      if (targetYaw * slipAngle < 0) targetYaw *= 1 - THREE.MathUtils.smoothstep(Math.abs(slipAngle), 0.35, 0.9);
+    }
+    this.angularSpeed = THREE.MathUtils.lerp(this.angularSpeed, targetYaw, delta * 4);
+    this.container.rotateY(this.angularSpeed * delta);
     this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
   }
 
-  private driveSpeed(delta: number, speed: number, power: number, stunned: boolean): number {
+  private updateMotor(delta: number, stunned: boolean): void {
     const throttle = this.inputZ;
-    const braking = (throttle < 0 && speed > 0.8) || (throttle > 0 && speed < -0.8);
-    const top = (BASE_TOP_SPEED * this.speedScale + power) * DRIVE_SPEED * (this.offRoad ? 0.6 : 1);
-    const target = braking || stunned ? 0 : throttle < 0 ? throttle * REVERSE_SPEED : top * (power > 0 ? 1 : throttle);
-    const response = braking ? 12 : stunned ? 3.8 : throttle === 0 && power === 0 ? 0.92 : 3.5;
-    const accelerate = power > 0 ? 46 : 29;
-    const decelerate = braking ? 56 : throttle < 0 ? 20 : 24;
-    const change = THREE.MathUtils.clamp((target - speed) * response, -decelerate, accelerate);
-    return speed + change * delta * (this.airborne ? 0.15 : 1);
+    const surfacePace = this.offRoad ? 0.6 : 1;
+    const top = BASE_TOP_SPEED * this.speedScale * surfacePace;
+    if (stunned || (throttle < 0 && this.linearSpeed > 0.01)) {
+      this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, 0, delta * 8);
+    } else if (throttle < 0) {
+      this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, throttle / 2, delta * 2);
+    } else if (this.driveBonus > 0) {
+      this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, top + this.driveBonus * surfacePace, delta * 2.8);
+    } else {
+      const response = this.offRoad || this.linearSpeed > top ? 1.6 : throttle > 0 ? 0.63 : 0.5;
+      this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, throttle * top, delta * response);
+    }
+    this.linearSpeed *= Math.max(0, 1 - delta * 0.03);
   }
 
-  private updateTransmission(delta: number, roadMps: number, motorMps: number, boosting: boolean): void {
-    const measuredSpeed = roadMps * AUDIO_SPEED_SCALE;
-    // Let revs build through each gear while the motor launches quickly. A sharp slowdown drops revs immediately.
-    this.transmissionSpeed = measuredSpeed > 0 && measuredSpeed > this.transmissionSpeed
-      ? THREE.MathUtils.damp(Math.max(0, this.transmissionSpeed), measuredSpeed, boosting ? 1.5 : 0.4, delta)
-      : measuredSpeed;
-    const roadSpeed = this.transmissionSpeed;
-    const revSpeed = THREE.MathUtils.clamp(motorMps * AUDIO_SPEED_SCALE, roadSpeed - 1.2, roadSpeed + 1.2);
+  private updateTransmission(delta: number, boosting: boolean): void {
+    // Road speed selects gears. Bound free revs even if the kart is held against a wall.
+    const estimatedSpeed = this.linearSpeed * WHEEL_SPEED_PER_DRIVE_UNIT;
+    const measuredSpeed = this.rigidBody && this.physicsWorld ? this.sphereVel.dot(this.forward) : estimatedSpeed;
+    const forwardRatio = ORIGINAL_TOP_SPEED / BASE_TOP_SPEED;
+    const wheelSpeed = estimatedSpeed > 0 ? estimatedSpeed * forwardRatio : estimatedSpeed;
+    const roadSpeed = measuredSpeed > 0 ? measuredSpeed * forwardRatio : measuredSpeed;
+    const revSpeed = THREE.MathUtils.clamp(wheelSpeed, roadSpeed - 1.2, roadSpeed + 1.2);
     const throttle = boosting ? Math.max(0.75, this.inputZ) : this.inputZ;
     this.shiftCooldown = Math.max(0, this.shiftCooldown - delta);
     if (this.shiftCooldown === 0 || Math.abs(roadSpeed) < 0.25) {
@@ -323,7 +365,7 @@ export class Vehicle {
     if (held && speed >= DRIFT_EXIT_SPEED && this.spinTime === 0 && !this.offRoad) {
       if (!this.airborne && Math.abs(steer) >= 0.18) {
         const slip = Math.abs(this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x);
-        this.driftCharge = Math.min(DRIFT_TIERS[2], this.driftCharge + delta * THREE.MathUtils.clamp(slip / 5, 0, 1.25));
+        this.driftCharge = Math.min(DRIFT_TIERS[2], this.driftCharge + delta * THREE.MathUtils.clamp(slip / 2.6, 0, 1.25));
         const nextTier = DRIFT_TIERS[this.driftTier];
         if (nextTier !== undefined && this.driftCharge >= nextTier) this.driftTier += 1;
       }
@@ -332,7 +374,7 @@ export class Vehicle {
     const tier = !held && this.spinTime === 0 && !this.offRoad ? this.driftTier : 0;
     this.drifting = false; this.driftDir = 0; this.driftCharge = 0; this.driftTier = 0;
     if (tier > 0) {
-      this.nitro = Math.min(1, this.nitro + 0.12 * tier);
+      this.nitro = Math.min(1, this.nitro + 0.18 * tier);
       const [power, seconds] = DRIFT_BOOSTS[tier - 1];
       this.applyBoost(power, seconds, `drift${tier}` as BoostKind);
     }
@@ -345,23 +387,25 @@ export class Vehicle {
     }
     this.spherePos.set(...position); this.sphereVel.set(0, 0, 0); this.linearSpeed = 0; this.angularSpeed = 0; this.acceleration = 0;
     this.container.rotation.set(0, heading, 0); this.visual.rotation.set(0, 0, 0);
+    this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
     this.container.position.set(position[0], position[1] - 0.5, position[2]);
     this.prevModelPos.copy(this.container.position);
     this.modelVelocity.set(0, 0, 0);
     this.wheels.forEach((wheel) => { wheel.rotation.x = 0; });
     this.steeringPivots.forEach((pivot) => { pivot.rotation.y = 0; });
-    this.gear = 1; this.rpm = RPM_IDLE; this.engineLoad = 0; this.shiftCooldown = 0; this.transmissionSpeed = 0;
-    this.drifting = false; this.driftDir = 0; this.driftCharge = 0; this.driftTier = 0; this.boost = 0; this.boostTime = 0;
-    this.driftHeld = false; this.hopTime = 0; this.nitroActive = false; this.driftIntensity = 0;
+    this.gear = 1; this.rpm = RPM_IDLE; this.engineLoad = 0; this.shiftCooldown = 0;
+    this.cancelBoost();
+    this.drifting = false; this.driftDir = 0; this.driftCharge = 0; this.driftTier = 0;
+    this.driftHeld = false; this.hopTime = 0; this.driftIntensity = 0;
     this.spinTime = 0; this.airborne = false; this.airTime = 0;
   }
 
   reset(): void { this.respawnAt(this.respawnPoint.position, this.respawnPoint.heading); }
 
-  private updateVisuals(delta: number, power: number): void {
+  private updateVisuals(delta: number): void {
     if (this.bodyNode) {
-      this.bodyNode.rotation.x = lerpAngle(this.bodyNode.rotation.x, THREE.MathUtils.clamp(-this.acceleration * 0.0045, -0.19, 0.2), delta * 10);
-      this.bodyNode.rotation.z = lerpAngle(this.bodyNode.rotation.z, -this.inputX * Math.min(Math.abs(this.linearSpeed) * 0.09, 0.28), delta * 8);
+      this.bodyNode.rotation.x = lerpAngle(this.bodyNode.rotation.x, -(this.linearSpeed - this.acceleration) / 6, delta * 10);
+      this.bodyNode.rotation.z = lerpAngle(this.bodyNode.rotation.z, -(this.inputX / 5) * this.linearSpeed, delta * 5);
       this.bodyNode.position.y = THREE.MathUtils.lerp(this.bodyNode.position.y, 0.3, delta * 5);
     }
     if (this.spinTime > 0) this.visual.rotation.y += delta * 13;
@@ -372,17 +416,18 @@ export class Vehicle {
     const spin = this.modelVelocity.dot(this.forward) * delta / this.wheelRadiusWorld;
     this.wheels.forEach((wheel) => { wheel.rotation.x = (wheel.rotation.x + spin) % (Math.PI * 2); });
     this.steeringPivots.forEach((pivot) => { pivot.rotation.y = lerpAngle(pivot.rotation.y, -this.inputX / 1.5, delta * 10); });
-    const speed = Math.hypot(this.modelVelocity.x, this.modelVelocity.z);
+    const speed = this.modelVelocity.length();
     const sidewaysSpeed = Math.abs(this.modelVelocity.x * this.forward.z - this.modelVelocity.z * this.forward.x);
-    this.driftIntensity = !this.airborne && speed > 2 ? Math.min(2, sidewaysSpeed / speed * 3.4) : 0;
+    this.driftIntensity = !this.airborne && speed > 2 ? Math.min(2, sidewaysSpeed / speed * (this.drifting ? 3.4 : 2)) : 0;
 
     this.pulse += delta;
     const flicker = 0.85 + Math.sin(this.pulse * 60) * 0.15;
-    const flameSize = power > 0 ? 0.6 + power * 0.45 : 0;
+    const intensity = this.boostIntensity;
+    const flameSize = intensity > 0 ? 0.58 + intensity * 1.45 : 0;
     for (const flame of this.flames) {
-      flame.material.opacity = THREE.MathUtils.lerp(flame.material.opacity, power > 0 ? 0.95 : 0, delta * 12);
+      flame.material.opacity = THREE.MathUtils.lerp(flame.material.opacity, Math.min(0.95, intensity * 1.2), delta * 12);
       flame.scale.set(1, Math.max(0.01, flameSize * flicker), 1);
-      flame.material.color.setHex(this.nitroActive ? 0x5fd7ff : 0xff8a2a);
+      flame.material.color.setHex(this.nitroThrust > 0 ? 0x5fd7ff : 0xff8a2a);
     }
     for (const spark of this.sparks) {
       const active = this.drifting && this.driftTier > 0;

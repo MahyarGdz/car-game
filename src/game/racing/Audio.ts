@@ -3,8 +3,9 @@ import { assetPath } from './assetPath';
 import { RPM_IDLE, RPM_MAX } from './Transmission';
 
 type Sample = { sound: THREE.PositionalAudio; tone: BiquadFilterNode };
-type Engine = { sound: THREE.PositionalAudio; node: AudioWorkletNode; gain: GainNode; rpm?: AudioParam; load?: AudioParam };
+type Engine = { sound: THREE.PositionalAudio; node: AudioWorkletNode; gain: GainNode; rpm?: AudioParam; load?: AudioParam; nitro?: AudioParam };
 type Impact = { buffer: AudioBuffer; gain: GainNode; source: AudioBufferSourceNode | null };
+const ENGINE_LEVEL = 0.32;
 
 function createImpact(context: AudioContext, output: AudioNode): Impact {
   const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.18), context.sampleRate);
@@ -33,6 +34,7 @@ export class GameAudio {
   private engine: Engine | null = null;
   private impact: Impact | null = null;
   private unlocked = false;
+  private paused = false;
   private disposed = false;
 
   init(camera: THREE.Camera, target: THREE.Object3D): void {
@@ -65,20 +67,33 @@ export class GameAudio {
     const node = new AudioWorkletNode(context, 'engine-sound', { numberOfInputs: 0, outputChannelCount: [1] });
     const gain = context.createGain(); gain.gain.value = 0; node.connect(gain);
     const sound = new THREE.PositionalAudio(this.listener); sound.setRefDistance(11); sound.setNodeSource(gain); this.target.add(sound);
-    this.engine = { sound, node, gain, rpm: node.parameters.get('rpm'), load: node.parameters.get('load') };
+    this.engine = { sound, node, gain, rpm: node.parameters.get('rpm'), load: node.parameters.get('load'), nitro: node.parameters.get('nitro') };
+    if (!this.paused) gain.gain.setTargetAtTime(ENGINE_LEVEL, context.currentTime, 0.065);
   }
 
   private startSkid(): void { if (this.skid?.sound.buffer && !this.skid.sound.isPlaying) this.skid.sound.play(); }
 
-  update(_delta: number, engineRpm: number, engineLoad: number, drift: number): void {
-    if (!this.listener) return;
+  update(_delta: number, engineRpm: number, engineLoad: number, drift: number, nitroThrust = 0): void {
+    if (!this.listener || this.paused) return;
     const now = this.listener.context.currentTime;
     const rpm = THREE.MathUtils.clamp(engineRpm, RPM_IDLE, RPM_MAX);
-    const magnitude = (rpm - RPM_IDLE) / (RPM_MAX - RPM_IDLE);
-    this.engine?.rpm?.setTargetAtTime(rpm, now, 0.025);
-    this.engine?.load?.setTargetAtTime(THREE.MathUtils.clamp(engineLoad, 0, 1), now, 0.025);
-    this.engine?.gain.gain.setTargetAtTime(0.05 + magnitude * 0.2, now, 0.08);
+    this.engine?.rpm?.setTargetAtTime(rpm, now, 0.022);
+    this.engine?.load?.setTargetAtTime(THREE.MathUtils.clamp(engineLoad, 0, 1), now, 0.022);
+    this.engine?.nitro?.setTargetAtTime(THREE.MathUtils.clamp(nitroThrust, 0, 1), now, 0.02);
     if (this.skid) { this.skid.sound.gain.gain.setTargetAtTime(drift > 0.5 ? Math.min(0.14, drift * 0.08) : 0, now, 0.05); this.skid.tone.frequency.setTargetAtTime(1800 + Math.min(1800, drift * 900), now, 0.1); }
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!this.listener) return;
+    const now = this.listener.context.currentTime;
+    this.engine?.gain.gain.setTargetAtTime(paused ? 0 : ENGINE_LEVEL, now, 0.045);
+    if (paused) {
+      this.skid?.sound.gain.gain.setTargetAtTime(0, now, 0.035);
+      this.engine?.rpm?.setTargetAtTime(RPM_IDLE, now, 0.045);
+      this.engine?.load?.setTargetAtTime(0, now, 0.035);
+      this.engine?.nitro?.setTargetAtTime(0, now, 0.035);
+    }
   }
 
   /** Plays a brief player collision sound, scaled by a 0–1 contact strength. */

@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'پیست کاج',
-  description: 'A woodland tabletop arcade racing game with a slalom challenge, made with Next.js and Three.js.',
+  title: 'Pine Circuit',
+  description: 'An arcade kart time trial through a woodland circuit.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

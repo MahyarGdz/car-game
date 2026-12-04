@@ -31,14 +31,14 @@ test('custom track codec preserves the circuit and rejects empty or truncated ma
   assert.throws(() => decodeCells(btoa('ab')));
 });
 
-test('the long default route is one closed loop with matching model ports and an open launch straight', () => {
+test('the default kart circuit is one closed loop with connected ports and an open launch straight', () => {
   const directions: Array<[number, number]> = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   const cornerPorts: Record<Orientation, number[]> = { 0: [2, 3], 10: [0, 1], 16: [1, 2], 22: [0, 3] };
   const cells = new Map(TRACK_CELLS.map((cell) => [`${cell[0]},${cell[1]}`, cell]));
   const ports = (cell: (typeof TRACK_CELLS)[number]): number[] => cell[2] === 'track-corner' ? cornerPorts[cell[3]] : cell[3] === 0 || cell[3] === 10 ? [0, 2] : [1, 3];
   assert.equal(cells.size, TRACK_CELLS.length, 'No overlapping road tiles');
-  assert.equal(TRACK_CELLS.length, 156);
-  assert.ok(TRACK_CELLS.length * CELL_RAW * GRID_SCALE > 900, 'The revised circuit is substantially longer than the old loop');
+  assert.ok(TRACK_CELLS.length * CELL_RAW * GRID_SCALE > 900, 'The course has room for varied sections');
+  assert.ok(TRACK_CELLS.length * CELL_RAW * GRID_SCALE < 1_180, 'The course keeps lap length in check');
   assert.equal(TRACK_CELLS.filter((cell) => cell[2] === 'track-finish').length, 1);
   const visited = new Set<string>();
   const queue = [TRACK_CELLS[0]];
@@ -66,8 +66,8 @@ test('the long default route is one closed loop with matching model ports and an
     if (turn > 0) rightTurns += 1;
   });
   assert.ok(leftTurns >= 2 && rightTurns >= 2, 'The offset section introduces turns in both directions');
-  assert.ok(Math.max(...TRACK_CELLS.map(([x]) => x)) - Math.min(...TRACK_CELLS.map(([x]) => x)) >= 24);
-  assert.ok(Math.max(...TRACK_CELLS.map(([, z]) => z)) - Math.min(...TRACK_CELLS.map(([, z]) => z)) >= 30);
+  assert.ok(Math.max(...TRACK_CELLS.map(([x]) => x)) - Math.min(...TRACK_CELLS.map(([x]) => x)) >= 16);
+  assert.ok(Math.max(...TRACK_CELLS.map(([, z]) => z)) - Math.min(...TRACK_CELLS.map(([, z]) => z)) >= 16);
   const spawn = computeSpawnPosition(null);
   const unit = CELL_RAW * GRID_SCALE;
   assert.deepEqual(spawn, { position: [unit / 2, 0.5, unit / 2], angle: 0 });
@@ -178,9 +178,9 @@ test('automatic launch holds each gear and reaches fifth near top speed', () => 
   }
   assert.equal(vehicle.gear, 5);
   assert.equal(shiftTimes.length, 4);
-  assert.ok(shiftTimes[0] >= 0.75, 'First gear should last through launch');
+  assert.ok(shiftTimes[0] >= 0.65, 'First gear should last through launch');
   for (let index = 1; index < shiftTimes.length; index += 1) assert.ok(shiftTimes[index] - shiftTimes[index - 1] >= 0.69);
-  assert.ok(shiftTimes[3] >= 6 && shiftTimes[3] <= 9);
+  assert.ok(shiftTimes[3] >= 4 && shiftTimes[3] <= 7);
   assert.ok(vehicle.rpm > 4500);
   assert.equal(vehicle.sphereVel.length(), 0, 'This idealized launch does not attach a physics body');
 });

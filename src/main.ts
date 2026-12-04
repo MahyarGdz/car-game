@@ -17,10 +17,12 @@ import {
 import { GameAudio } from './game/racing/Audio';
 import { assetPath } from './game/racing/assetPath';
 import { DriftMarks } from './game/racing/DriftMarks';
+import { createKartModel } from './game/racing/KartModel';
 import { ColorMapGLTFLoader } from './game/racing/Loader';
 import { SmokeTrails } from './game/racing/Particles';
 import { buildWallColliders, createSphereBody, raceImpactSpeed } from './game/racing/Physics';
-import { buildTrack, CELL_RAW, computeSpawnPosition, computeTrackBounds, decodeCells, GRID_SCALE, TRACK_CELLS, type TrackCell } from './game/racing/Track';
+import { buildTrack, computeSpawnPosition, computeTrackBounds, decodeCells, ROAD_Y, type TrackCell } from './game/racing/Track';
+import { TrackPath } from './game/racing/TrackPath';
 import { RaceScorer } from './game/racing/Scoring';
 import { DRIFT_TIERS, Vehicle, type DriveInput } from './game/racing/Vehicle';
 import { LapTracker, formatRaceTime } from './game/racing/timing';
@@ -29,14 +31,16 @@ type PhysicsWorld = World & { _OL_MOVING: number; _OL_STATIC: number };
 type ModelMap = Record<string, THREE.Object3D>;
 
 const modelNames = [
-  'vehicle-truck-yellow', 'vehicle-truck-green', 'vehicle-truck-purple', 'vehicle-truck-red',
-  'track-straight', 'track-corner', 'track-bump', 'track-finish',
+  'track-bump',
   'decoration-empty', 'decoration-forest', 'decoration-tents',
 ];
 
 const IMPACT_MIN_SPEED = 2.5;
 const IMPACT_FULL_SPEED = 24;
 const IMPACT_CUE_THRESHOLD = 0.3;
+const DRIVE_STEP = 1 / 60;
+const MAX_FRAME_TIME = 0.1;
+const SKY_COLOR = 0xa2c8bc;
 const DRIVING_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ShiftLeft', 'ShiftRight']);
 
 function disposeScene(scene: THREE.Scene): void {
@@ -69,30 +73,36 @@ function disposeObject(root: THREE.Object3D): void {
 export function startPistKajGame(app: HTMLDivElement): () => void {
   app.innerHTML = `
     <main class="game-shell">
-      <div id="scene" role="img" tabindex="-1" aria-label="Third person chase view following a toy truck through a woodland circuit and slalom gates"></div>
+      <div id="scene" role="img" tabindex="-1" aria-label="Chase camera following a racing kart through the woodland circuit"></div>
       <div class="impact-cue" aria-hidden="true"></div>
       <header class="hud">
-        <div class="race-mark"><span>ARCADE TIME TRIAL / FOREST CIRCUIT</span><strong class="persian-title" lang="fa" dir="rtl">پیست کاج</strong></div>
+        <div class="race-mark"><strong>Pine Circuit</strong><span>FOREST TIME TRIAL</span></div>
         <div class="readouts"><div class="readout"><span>LAP</span><strong id="lap">1</strong></div><div class="readout"><span>TIME</span><strong id="race-time">0:00.00</strong></div><div class="readout best-readout"><span>BEST</span><strong id="best-time">0:00.00</strong></div></div>
         <button id="pause" class="icon-button" type="button" aria-label="Pause race">Ⅱ</button>
       </header>
       <aside class="score-card" aria-label="Race score"><span class="score-label">RUN SCORE</span><strong id="score">000000</strong><div class="score-streak" id="score-combo">×1 CLEAN RUN</div><p>PERSONAL BEST <b id="best-score">000000</b></p></aside>
       <p id="race-feedback" class="race-feedback" hidden></p>
-      <aside class="driver-instruments" aria-label="Vehicle instruments"><div class="speed-readout"><strong id="speed">0.0</strong><span>m/s</span><div class="gear-readout"><span>AUTO</span><strong id="gear">1</strong></div></div><div class="rev-readout"><span id="rpm">1000</span> RPM <meter id="rev-meter" min="1000" max="6700" value="1000" aria-label="Engine revolutions per minute"></meter></div><p>CHASE CAM <span>•</span> <kbd>ESC</kbd> PAUSE</p></aside>
+      <aside class="driver-instruments" aria-label="Vehicle instruments"><div class="speed-readout"><strong id="speed">0</strong><span>km/h</span><div class="gear-readout"><span>GEAR</span><strong id="gear">1</strong></div></div><div class="rev-readout"><span id="rpm">1000</span> RPM <meter id="rev-meter" min="1000" max="6700" value="1000" aria-label="Engine revolutions per minute"></meter></div></aside>
       <aside class="boost-instruments" aria-label="Boost instruments">
-        <label for="nitro-meter">NITRO</label><meter id="nitro-meter" min="0" max="1" value=".4"></meter>
+        <label for="nitro-meter">NITRO</label><meter id="nitro-meter" min="0" max="1" value="0"></meter>
         <label for="drift-meter" id="drift-status">DRIFT</label><meter id="drift-meter" min="0" max="${DRIFT_TIERS[2]}" value="0" aria-labelledby="drift-status"></meter>
       </aside>
       <div id="touch-controls" class="touch-controls" aria-label="Touch driving controls">
         <button type="button" class="boost-control" data-control="drift" aria-label="Hold to drift, release for turbo">DRIFT</button>
         <button type="button" data-control="left" aria-label="Steer left">◀</button>
         <button type="button" data-control="right" aria-label="Steer right">▶</button>
-        <button type="button" class="boost-control" data-control="nitro" aria-label="Hold to use nitro">NITRO</button>
+        <button type="button" class="boost-control" data-control="nitro" aria-label="Hold to accelerate with nitro">NITRO</button>
         <button type="button" data-control="brake" aria-label="Brake or reverse">▼</button>
         <button type="button" data-control="accelerate" aria-label="Accelerate">▲</button>
       </div>
       <section id="overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="overlay-title">
-        <div class="overlay-card"><p class="eyebrow" id="overlay-kicker">FOREST CIRCUIT. SLALOM GATES.</p><h1 id="overlay-title" class="persian-title" lang="fa" dir="rtl">پیست<br /><em>کاج</em></h1><p id="overlay-copy">Thread the slalom gates, drive the whole woodland circuit, and keep a clean run to build your score. A completed lap pays a bonus.</p><div class="brief-grid"><div><span>01</span><p>Steer between the obstacles.</p></div><div><span>02</span><p>Hold Drift while turning, then release for turbo.</p></div><div><span>03</span><p>Use Nitro on the straight.</p></div></div><p class="controls"><kbd>WASD</kbd> or <kbd>ARROWS</kbd> drive <b>·</b> <kbd>SPACE</kbd> drift <b>·</b> <kbd>SHIFT</kbd> nitro <b>·</b> <kbd>ESC</kbd> pause</p><button id="primary-action" class="primary-action" type="button">Start engine <span>→</span></button></div>
+        <div class="overlay-card">
+          <p class="eyebrow" id="overlay-kicker">FOREST TIME TRIAL</p>
+          <h1 id="overlay-title">Pine <em>Circuit</em></h1>
+          <p id="overlay-copy">Find your line through the pines and beat your best lap.</p>
+          <button id="primary-action" class="primary-action" type="button" disabled>Loading circuit <span aria-hidden="true">→</span></button>
+          <p class="controls"><span><kbd>WASD</kbd> / <kbd>↑↓←→</kbd> Drive</span><span><kbd>SPACE</kbd> Drift</span><span><kbd>SHIFT</kbd> Nitro</span><span><kbd>ESC</kbd> Pause</span></p>
+        </div>
       </section>
       <p id="announcer" class="sr-only" role="status" aria-live="polite"></p>
     </main>`;
@@ -122,6 +132,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const rpm = get<HTMLElement>('#rpm');
   const revMeter = get<HTMLMeterElement>('#rev-meter');
   const nitroMeter = get<HTMLMeterElement>('#nitro-meter');
+  const boostInstruments = get<HTMLElement>('.boost-instruments');
   const driftMeter = get<HTMLMeterElement>('#drift-meter');
   const driftStatus = get<HTMLLabelElement>('#drift-status');
   const announcer = get<HTMLElement>('#announcer');
@@ -131,16 +142,16 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const touchPointers = new Map<number, string>();
   const touchControls = new Set<string>();
   let paused = true;
+  let ready = false;
   let disposed = false;
   let animationFrame = 0;
   let disposeRuntime: (() => void) | null = null;
+  let gameAudio: GameAudio | null = null;
   let probeGrid: LightProbeGridWebGL | null = null;
-  let lastFrame = performance.now();
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xd9e5dc);
-  const fog = new THREE.Fog(0xd9e5dc, 30, 62);
-  scene.fog = fog;
+  scene.background = new THREE.Color(SKY_COLOR);
+  scene.fog = new THREE.Fog(SKY_COLOR, 42, 122);
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
@@ -148,13 +159,28 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
   sceneHost.append(renderer.domElement);
-  const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 160);
+  const camera = new THREE.PerspectiveCamera(57, 1, 0.1, 150);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const light = new THREE.DirectionalLight(0xfff3d7, 3);
-  light.position.set(11.4, 15, -5.3);
+  const light = new THREE.DirectionalLight(0xffe6bd, 2.8);
   light.castShadow = true;
   light.shadow.mapSize.set(2048, 2048);
-  scene.add(light, new THREE.HemisphereLight(0xc8d8e8, 0x7a8a5a, 2));
+  light.shadow.camera.left = -23;
+  light.shadow.camera.right = 23;
+  light.shadow.camera.top = 23;
+  light.shadow.camera.bottom = -23;
+  light.shadow.camera.far = 85;
+  light.shadow.normalBias = 0.045;
+  light.shadow.camera.updateProjectionMatrix();
+  scene.add(light, light.target, new THREE.HemisphereLight(0xcbe5ff, 0x617141, 2.1));
+
+  const aimSun = (x: number, z: number) => {
+    // Snap the shadow window to its texel grid so shadows stay steady in motion.
+    const texel = 46 / light.shadow.mapSize.x;
+    const anchorX = Math.round(x / texel) * texel;
+    const anchorZ = Math.round(z / texel) * texel;
+    light.target.position.set(anchorX, 0, anchorZ);
+    light.position.set(anchorX - 18, 30, anchorZ + 12);
+  };
 
   const resize = () => {
     const { clientWidth, clientHeight } = sceneHost;
@@ -168,24 +194,23 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
 
   const setOverlay = (mode: 'intro' | 'paused') => {
     overlay.hidden = false;
-    title.classList.toggle('persian-title', mode === 'intro');
-    title.lang = mode === 'intro' ? 'fa' : 'en';
-    title.dir = mode === 'intro' ? 'rtl' : 'ltr';
     if (mode === 'intro') {
-      kicker.textContent = 'FOREST CIRCUIT. SLALOM GATES.';
-      title.innerHTML = 'پیست<br /><em>کاج</em>';
-      copy.textContent = 'Thread the slalom gates, drive the whole woodland circuit, and keep a clean run to build your score. A completed lap pays a bonus.';
-      action.innerHTML = 'Start engine <span>→</span>';
+      kicker.textContent = 'FOREST TIME TRIAL';
+      title.innerHTML = 'Pine <em>Circuit</em>';
+      copy.textContent = 'Find your line through the pines and beat your best lap.';
+      action.innerHTML = ready ? 'Start time trial <span aria-hidden="true">→</span>' : 'Loading circuit';
     } else {
-      kicker.textContent = 'MARSHAL HOLD';
-      title.innerHTML = 'Race<br /><em>paused.</em>';
-      copy.textContent = 'The timing sheet is held. Resume when you are ready.';
-      action.innerHTML = 'Resume race <span>→</span>';
+      kicker.textContent = 'FOREST TIME TRIAL';
+      title.textContent = 'Paused';
+      copy.textContent = '';
+      action.innerHTML = 'Resume race <span aria-hidden="true">→</span>';
     }
     action.focus();
   };
   const resume = () => {
+    if (!ready) return;
     paused = false;
+    gameAudio?.setPaused(false);
     overlay.hidden = true;
     sceneHost.focus({ preventScroll: true });
     pause.textContent = 'Ⅱ';
@@ -193,11 +218,13 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     announcer.textContent = 'Race resumed.';
   };
   const togglePause = () => {
+    if (!ready) return;
     paused = !paused;
     if (paused) {
       input.clear();
       touchPointers.clear();
       touchControls.clear();
+      gameAudio?.setPaused(true);
       pause.textContent = '▶';
       pause.setAttribute('aria-label', 'Resume race');
       setOverlay('paused');
@@ -238,8 +265,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const cameraLook = new THREE.Vector3();
   const cameraGoal = new THREE.Vector3();
   const cameraLookGoal = new THREE.Vector3();
-  const cameraOffset = new THREE.Vector3(0, 2.45, -3.5);
-  const cameraLookOffset = new THREE.Vector3(0, 0.5, 1.3);
+  const cameraOffset = new THREE.Vector3(0, 2.25, -3.65);
+  const cameraLookOffset = new THREE.Vector3(0, 0.54, 1.75);
   const start = async () => {
     registerAll();
     const loader = new ColorMapGLTFLoader();
@@ -248,7 +275,6 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
       loader.load(assetPath(`/models/${name}.glb`), (gltf: { scene: THREE.Group }) => {
         const model = gltf.scene;
         if (disposed) { disposeObject(model); resolve(); return; }
-        if (name.startsWith('vehicle-')) model.scale.setScalar(0.5);
         model.traverse((child) => { if (child instanceof THREE.Mesh) { child.castShadow = true; child.receiveShadow = true; } });
         models[name] = model;
         resolve();
@@ -260,16 +286,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     if (encodedMap) { try { cells = decodeCells(encodedMap); } catch { announcer.textContent = 'Invalid custom track. Loaded the default circuit.'; } }
     const bounds = computeTrackBounds(cells);
     const groundSize = Math.max(bounds.halfWidth, bounds.halfDepth) * 2 + 20;
-    light.position.set(bounds.centerX + 11.4, 15, bounds.centerZ - 5.3);
-    light.target.position.set(bounds.centerX, 0, bounds.centerZ);
-    scene.add(light.target);
-    light.shadow.camera.left = -Math.max(bounds.halfWidth, bounds.halfDepth) - 10;
-    light.shadow.camera.right = -light.shadow.camera.left;
-    light.shadow.camera.top = -light.shadow.camera.left;
-    light.shadow.camera.bottom = light.shadow.camera.left;
-    light.shadow.camera.updateProjectionMatrix();
-    fog.near = groundSize * 0.65;
-    fog.far = groundSize * 1.8;
+    const spawn = computeSpawnPosition(cells);
+    aimSun(spawn.position[0], spawn.position[2]);
     const animateTrack = buildTrack(scene, models, cells);
     const probes = new LightProbeGridWebGL(bounds.halfWidth * 2, 6, bounds.halfDepth * 2, 4, 2, 4);
     probeGrid = probes;
@@ -288,12 +306,11 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     const world = createWorld(settings) as PhysicsWorld;
     world._OL_MOVING = movingLayer; world._OL_STATIC = staticLayer;
     buildWallColliders(world, cells);
-    rigidBody.create(world, { shape: box.create({ halfExtents: [groundSize / 2, 0.01, groundSize / 2] }), motionType: MotionType.STATIC, objectLayer: staticLayer, position: [bounds.centerX, -0.125, bounds.centerZ], friction: 5, restitution: 0 });
-    const spawn = computeSpawnPosition(cells);
+    rigidBody.create(world, { shape: box.create({ halfExtents: [groundSize / 2, 0.01, groundSize / 2] }), motionType: MotionType.STATIC, objectLayer: staticLayer, position: [bounds.centerX, ROAD_Y - 0.01, bounds.centerZ], friction: 5, restitution: 0 });
     const body = createSphereBody(world, spawn.position);
     const vehicle = new Vehicle(spawn.position, spawn.angle);
     vehicle.rigidBody = body; vehicle.physicsWorld = world;
-    const vehicleGroup = vehicle.init(models['vehicle-truck-yellow']);
+    const vehicleGroup = vehicle.init(createKartModel());
     vehicleGroup.position.set(spawn.position[0], spawn.position[1] - 0.5, spawn.position[2]);
     camera.position.copy(cameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
     cameraLook.copy(cameraLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
@@ -304,17 +321,24 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     const driftMarks = new DriftMarks(scene, trackId);
     const lapTracker = new LapTracker(cells, trackId);
     const scorer = new RaceScorer(cells, trackId);
-    const trackTiles = new Set((cells ?? TRACK_CELLS).map(([x, z]) => `${x},${z}`));
-    const tileSize = CELL_RAW * GRID_SCALE;
+    const trackPath = new TrackPath(cells);
     const formatScore = (value: number) => Math.floor(value).toString().padStart(6, '0');
     bestScore.textContent = formatScore(scorer.bestScore);
     let feedbackUntil = 0;
     const audio = new GameAudio();
     audio.init(camera, vehicleGroup);
+    audio.setPaused(true);
+    gameAudio = audio;
     let impactAnimation: Animation | null = null;
     disposeRuntime = () => { impactAnimation?.cancel(); particles.dispose(); driftMarks.dispose(); audio.dispose(); };
     let visualTime = 0;
+    let lastFrame: number | null = null;
+    let accumulator = 0;
     let impactSpeed = 0;
+    const previousPosition = vehicleGroup.position.clone();
+    const previousHeading = vehicleGroup.quaternion.clone();
+    const simulatedPosition = new THREE.Vector3();
+    const simulatedHeading = new THREE.Quaternion();
     const contactListener: Listener = {
       onContactAdded(bodyA, bodyB, manifold) {
         if (bodyA !== body && bodyB !== body) return;
@@ -323,42 +347,52 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     };
     const tick = (now: number) => {
       if (disposed) return;
-      const delta = Math.min((now - lastFrame) / 1000, 1 / 30); lastFrame = now;
+      const delta = lastFrame === null ? 0 : Math.min((now - lastFrame) / 1000, MAX_FRAME_TIME);
+      lastFrame = now;
       if (!paused) {
-        visualTime += delta;
+        const touchNitro = touchControls.has('nitro');
+        const braking = touchControls.has('brake') || input.has('KeyS') || input.has('ArrowDown');
+        const accelerating = touchNitro || touchControls.has('accelerate') || input.has('KeyW') || input.has('ArrowUp');
         const controls: DriveInput = {
           x: Number(touchControls.has('right') || input.has('KeyD') || input.has('ArrowRight'))
             - Number(touchControls.has('left') || input.has('KeyA') || input.has('ArrowLeft')),
-          z: Number(touchControls.has('accelerate') || input.has('KeyW') || input.has('ArrowUp'))
-            - Number(touchControls.has('brake') || input.has('KeyS') || input.has('ArrowDown')),
+          z: braking ? -1 : Number(accelerating),
           touchActive: touchControls.size > 0,
           drift: touchControls.has('drift') || input.has('Space'),
-          nitro: touchControls.has('nitro') || input.has('ShiftLeft') || input.has('ShiftRight'),
+          nitro: touchNitro || input.has('ShiftLeft') || input.has('ShiftRight'),
         };
         impactSpeed = 0;
-        updateWorld(world, contactListener, delta);
+        accumulator += delta;
+        const driving = controls.touchActive || controls.x !== 0 || controls.z !== 0 || controls.nitro === true;
+        while (accumulator >= DRIVE_STEP) {
+          previousPosition.copy(vehicleGroup.position);
+          previousHeading.copy(vehicleGroup.quaternion);
+          updateWorld(world, contactListener, DRIVE_STEP);
+          const [x, , z] = body.position;
+          vehicle.offRoad = !trackPath.isOnRoad(x, z);
+          vehicle.update(DRIVE_STEP, controls);
+          particles.update(DRIVE_STEP, vehicle);
+          driftMarks.update(DRIVE_STEP, vehicle);
+          scorer.update(DRIVE_STEP, vehicle.spherePos, vehicle.sphereVel);
+          accumulator -= DRIVE_STEP;
+          visualTime += DRIVE_STEP;
+          const previousBest = lapTracker.best;
+          if (lapTracker.update(DRIVE_STEP, vehicle.spherePos, driving)) {
+            const lapTime = lapTracker.last!;
+            const bonus = scorer.completeLap(lapTime, previousBest === null || lapTime < previousBest);
+            feedback.textContent = `LAP ${lapTracker.lap - 1} COMPLETE  +${bonus.toLocaleString()} POINTS`;
+            feedback.hidden = false;
+            feedbackUntil = now + 3000;
+            bestScore.textContent = formatScore(scorer.bestScore);
+            announcer.textContent = `Lap ${lapTracker.lap - 1} complete. ${bonus} bonus points. Total score ${scorer.score}. Best lap ${formatRaceTime(lapTracker.best)}.`;
+          }
+        }
         const strength = THREE.MathUtils.clamp((impactSpeed - IMPACT_MIN_SPEED) / (IMPACT_FULL_SPEED - IMPACT_MIN_SPEED), 0, 1);
         if (strength > 0) audio.playImpact(strength);
         if (strength >= IMPACT_CUE_THRESHOLD && !reducedMotion.matches && impactAnimation?.playState !== 'running') {
           impactAnimation = impactCue.animate([{ opacity: 0.2 + strength * 0.55 }, { opacity: 0 }], { duration: 280, easing: 'ease-out' });
         }
-        const [x, , z] = body.position;
-        vehicle.offRoad = !trackTiles.has(`${Math.floor(x / tileSize)},${Math.floor(z / tileSize)}`);
-        vehicle.update(delta, controls);
-        particles.update(delta, vehicle);
-        driftMarks.update(delta, vehicle);
-        audio.update(delta, vehicle.rpm, vehicle.engineLoad, vehicle.driftIntensity);
-        scorer.update(delta, vehicle.spherePos, vehicle.sphereVel);
-        const previousBest = lapTracker.best;
-        if (lapTracker.update(delta, vehicle.spherePos, controls.touchActive || controls.x !== 0 || controls.z !== 0 || controls.nitro === true)) {
-          const lapTime = lapTracker.last!;
-          const bonus = scorer.completeLap(lapTime, previousBest === null || lapTime < previousBest);
-          feedback.textContent = `LAP ${lapTracker.lap - 1} COMPLETE  +${bonus.toLocaleString()} POINTS`;
-          feedback.hidden = false;
-          feedbackUntil = now + 3000;
-          bestScore.textContent = formatScore(scorer.bestScore);
-          announcer.textContent = `Lap ${lapTracker.lap - 1} complete. ${bonus} bonus points. Total score ${scorer.score}. Best lap ${formatRaceTime(lapTracker.best)}.`;
-        }
+        audio.update(delta, vehicle.rpm, vehicle.engineLoad, vehicle.driftIntensity, vehicle.nitroThrust);
       }
       if (!feedback.hidden && now > feedbackUntil) feedback.hidden = true;
       time.textContent = formatRaceTime(lapTracker.current); lap.textContent = String(lapTracker.lap); best.textContent = formatRaceTime(lapTracker.best);
@@ -368,27 +402,43 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
       if (bestScore.textContent !== bestScoreValue) bestScore.textContent = bestScoreValue;
       const comboValue = `×${scorer.combo} CLEAN RUN`;
       if (scoreCombo.textContent !== comboValue) scoreCombo.textContent = comboValue;
-      speed.textContent = Math.hypot(vehicle.sphereVel.x, vehicle.sphereVel.z).toFixed(1);
+      const roadSpeed = Math.hypot(vehicle.sphereVel.x, vehicle.sphereVel.z);
+      speed.textContent = String(Math.round(roadSpeed * 3.6));
       gear.textContent = vehicle.gear === -1 ? 'R' : String(vehicle.gear);
       rpm.textContent = String(Math.round(vehicle.rpm / 50) * 50); revMeter.value = vehicle.rpm;
       nitroMeter.value = vehicle.nitro;
+      boostInstruments.toggleAttribute('data-firing', !paused && vehicle.nitroActive);
       driftMeter.value = vehicle.driftCharge;
       const driftLabel = vehicle.driftTier > 0 ? `DRIFT ${vehicle.driftTier}/3` : vehicle.boostTime > 0 ? 'TURBO' : 'DRIFT';
       if (driftStatus.textContent !== driftLabel) driftStatus.textContent = driftLabel;
-      cameraGoal.copy(cameraOffset).applyQuaternion(vehicle.container.quaternion).add(vehicle.container.position);
-      cameraLookGoal.copy(cameraLookOffset).applyQuaternion(vehicle.container.quaternion).add(vehicle.container.position);
+      simulatedPosition.copy(vehicleGroup.position);
+      simulatedHeading.copy(vehicleGroup.quaternion);
+      if (previousPosition.distanceToSquared(simulatedPosition) < 16) {
+        const blend = accumulator / DRIVE_STEP;
+        vehicleGroup.position.lerpVectors(previousPosition, simulatedPosition, blend);
+        vehicleGroup.quaternion.slerpQuaternions(previousHeading, simulatedHeading, blend);
+      }
+      aimSun(vehicleGroup.position.x, vehicleGroup.position.z);
+      cameraGoal.copy(cameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
+      cameraLookGoal.copy(cameraLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
       // Follow the heading, not impact velocity or suspension roll; reset without a fly-through.
       if (camera.position.distanceToSquared(cameraGoal) > 144) { camera.position.copy(cameraGoal); cameraLook.copy(cameraLookGoal); }
       else { camera.position.lerp(cameraGoal, 1 - Math.exp(-delta * 12)); cameraLook.lerp(cameraLookGoal, 1 - Math.exp(-delta * 18)); }
       camera.lookAt(cameraLook);
-      const targetFov = 58 + (reducedMotion.matches ? 0 : Math.min(4, Math.hypot(vehicle.sphereVel.x, vehicle.sphereVel.z) * 0.3));
+      const targetFov = 57 + (reducedMotion.matches ? 0 : Math.min(3, roadSpeed * 0.12) + 2.5 * (paused ? 0 : vehicle.nitroThrust));
       if (Math.abs(camera.fov - targetFov) > 0.01) { camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-delta * 3)); camera.updateProjectionMatrix(); }
       animateTrack(visualTime, reducedMotion.matches);
-      renderer.render(scene, camera); animationFrame = requestAnimationFrame(tick);
+      renderer.render(scene, camera);
+      vehicleGroup.position.copy(simulatedPosition);
+      vehicleGroup.quaternion.copy(simulatedHeading);
+      animationFrame = requestAnimationFrame(tick);
     };
+    ready = true;
+    action.disabled = false;
+    setOverlay('intro');
     animationFrame = requestAnimationFrame(tick);
   };
-  start().catch((error: unknown) => { console.error(error); copy.textContent = 'The track assets could not be loaded. Reload the page to try again.'; overlay.hidden = false; });
+  start().catch((error: unknown) => { console.error(error); copy.textContent = 'The circuit could not load. Reload the page to try again.'; action.hidden = true; overlay.hidden = false; });
   setOverlay('intro');
   return () => { disposed = true; cancelAnimationFrame(animationFrame); controller.abort(); disposeRuntime?.(); probeGrid?.dispose(); disposeScene(scene); renderer.dispose(); renderer.forceContextLoss(); sceneHost.replaceChildren(); app.replaceChildren(); };
 }
