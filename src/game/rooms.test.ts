@@ -20,6 +20,7 @@ import {
 } from './multiplayer/protocol.ts';
 
 const origin = 'https://game.example';
+const raceRules = { laps: PRIVATE_RACE_LAPS, randomizedGrid: true } as const;
 
 async function listen(t: TestContext, options: Parameters<typeof createRoomServer>[0] = {}) {
   const { server, close } = createRoomServer({ origins: [origin], countdownMs: 30, ...options });
@@ -39,7 +40,7 @@ async function connect(address: string, browserOrigin = origin) {
   return {
     socket,
     send(message: ClientMessage) {
-      const packet = message.type === 'create' || message.type === 'join' ? { laps: PRIVATE_RACE_LAPS, ...message } : message;
+      const packet = message.type === 'create' || message.type === 'join' ? { ...raceRules, ...message } : message;
       socket.send(JSON.stringify(packet));
     },
     async next<Type extends ServerMessage['type']>(type: Type) {
@@ -117,6 +118,8 @@ test('a private room synchronizes two drivers, relays ordered poses and records 
   const guestCountdown = (await guest.next('room')).room;
   assert.equal(hostCountdown.phase, 'countdown');
   assert.equal(hostCountdown.startAt, guestCountdown.startAt);
+  assert.deepEqual(hostCountdown.grid, guestCountdown.grid);
+  assert.deepEqual(new Set(hostCountdown.grid), new Set(['host', 'guest']));
   assert(hostCountdown.startAt !== null && hostCountdown.startAt > hostCountdown.serverNow);
   assert.equal((await host.next('room')).room.phase, 'racing');
   assert.equal((await guest.next('room')).room.phase, 'racing');
@@ -164,7 +167,8 @@ test('older clients get a refresh message before entering a private room', async
   host.send({ type: 'create', course: 'coast', kart: 'pine' });
   const { room } = await host.next('joined');
   assert.equal(room.laps, PRIVATE_RACE_LAPS);
-  guest.socket.send(JSON.stringify({ type: 'join', roomCode: room.code, kart: 'ember' }));
+  assert.equal(room.randomizedGrid, true);
+  guest.socket.send(JSON.stringify({ type: 'join', roomCode: room.code, kart: 'ember', laps: PRIVATE_RACE_LAPS }));
   assert.equal((await guest.next('error')).code, 'room-unavailable');
   guest.send({ type: 'join', roomCode: room.code, kart: 'ember' });
   assert.equal((await guest.next('joined')).slot, 'guest');
@@ -487,9 +491,9 @@ test('the portable authority limits clients and safely reuses a browser-hosted r
   assert(host && guest);
   assert.equal(authority.connect({ send: () => undefined, close: () => undefined }), null);
 
-  const create = JSON.stringify({ type: 'create', course: 'forest', kart: 'pine', laps: PRIVATE_RACE_LAPS });
+  const create = JSON.stringify({ type: 'create', course: 'forest', kart: 'pine', ...raceRules });
   host.receive(create);
-  guest.receive(JSON.stringify({ type: 'join', roomCode: code, kart: 'ember', laps: PRIVATE_RACE_LAPS }));
+  guest.receive(JSON.stringify({ type: 'join', roomCode: code, kart: 'ember', ...raceRules }));
   assert.equal(hostMessages[0].type, 'joined');
   assert.equal(hostMessages[0].room.code, code);
   assert.equal(hostMessages[1].type, 'room');
@@ -497,7 +501,7 @@ test('the portable authority limits clients and safely reuses a browser-hosted r
 
   guest.receive('{"type":"leave"}');
   for (let index = 0; index <= MAX_ROOM_DEPARTURES; index++) {
-    guest.receive(JSON.stringify({ type: 'join', roomCode: code, kart: 'ember', name: `Visitor ${index}`, laps: PRIVATE_RACE_LAPS }));
+    guest.receive(JSON.stringify({ type: 'join', roomCode: code, kart: 'ember', name: `Visitor ${index}`, ...raceRules }));
     guest.receive('{"type":"leave"}');
   }
   const latest = hostMessages.at(-1);
@@ -528,8 +532,8 @@ test('a disconnect during a browser-hosted room broadcast cannot overwrite the n
   });
   const observer = authority.connect({ send: (message) => observerMessages.push(message), close: () => undefined });
   assert(host && departing && observer);
-  host.receive(JSON.stringify({ type: 'create', course: 'forest', kart: 'pine', laps: PRIVATE_RACE_LAPS }));
-  const joinRoom = JSON.stringify({ type: 'join', roomCode: code, kart: 'ember', laps: PRIVATE_RACE_LAPS });
+  host.receive(JSON.stringify({ type: 'create', course: 'forest', kart: 'pine', ...raceRules }));
+  const joinRoom = JSON.stringify({ type: 'join', roomCode: code, kart: 'ember', ...raceRules });
   departing.receive(joinRoom);
   observer.receive(joinRoom);
 
@@ -540,4 +544,78 @@ test('a disconnect during a browser-hosted room broadcast cannot overwrite the n
   assert.deepEqual(latest.room.players.map(({ slot, ready }) => ({ slot, ready })), [
     { slot: 'host', ready: false }, { slot: 'guest2', ready: false },
   ]);
+});
+
+test('one grid shuffle stays fixed during a race and rematches fill the front spots around empty seats', (t) => {
+  const code = 'AbCdEF123-xy';
+  const choices = [[4, 0], [3, 0], [2, 0], [3, 1], [2, 0], [3, 2], [2, 1]];
+  const authority = createRoomAuthority({
+    createRoomCode: () => code,
+    countdownMs: 0,
+    randomGridIndex(limit) {
+      const choice = choices.shift();
+      assert(choice);
+      assert.equal(limit, choice[0]);
+      return choice[1];
+    },
+  });
+  t.after(authority.dispose);
+
+  const participants = PLAYER_SLOTS.map((slot) => {
+    const inbox: ServerMessage[] = [];
+    const connection = authority.connect({ send: (message) => inbox.push(message), close: () => undefined });
+    assert(connection);
+    return {
+      slot,
+      send: (message: ClientMessage) => connection.receive(JSON.stringify(message)),
+      disconnect: connection.disconnect,
+      room() {
+        const latest = inbox.findLast((message) => message.type === 'room');
+        assert(latest?.type === 'room');
+        return latest.room;
+      },
+    };
+  });
+  const [host, guest, guest2, guest3] = participants;
+  host.send({ type: 'create', course: 'forest', kart: 'pine', name: 'Ari', ...raceRules });
+  for (const driver of [guest, guest2, guest3]) {
+    driver.send({ type: 'join', roomCode: code, kart: 'ember', name: driver.slot, ...raceRules });
+  }
+
+  for (const driver of participants) driver.send({ type: 'ready', ready: true, round: 1 });
+  host.send({ type: 'start', round: 1 });
+  const firstGrid = ['guest', 'guest2', 'guest3', 'host'];
+  for (const driver of participants) {
+    assert.equal(driver.room().phase, 'countdown');
+    assert.deepEqual(driver.room().grid, firstGrid);
+    assert.deepEqual(driver.room().players.map(({ slot }) => slot), PLAYER_SLOTS);
+  }
+
+  host.send({ type: 'lap', completedLaps: 1, round: 1 });
+  assert.equal(host.room().phase, 'racing');
+  guest.disconnect();
+  const remaining = [host, guest2, guest3];
+  for (const driver of remaining) {
+    assert.deepEqual(driver.room().players.map(({ slot }) => slot), ['host', 'guest2', 'guest3']);
+    assert.deepEqual(driver.room().grid, firstGrid);
+  }
+  host.send({ type: 'lap', completedLaps: 2, round: 1 });
+  host.send({ type: 'lap', completedLaps: 3, round: 1 });
+  assert.deepEqual(host.room().grid, firstGrid);
+  assert.deepEqual(host.room().results.map(({ slot, place }) => ({ slot, place })), [{ slot: 'host', place: 1 }]);
+
+  for (const [round, expected] of [[2, ['guest3', 'host', 'guest2']], [3, ['host', 'guest2', 'guest3']]] as const) {
+    host.send({ type: 'rematch', round: round - 1 });
+    assert.deepEqual(host.room().grid, []);
+    for (const driver of remaining) driver.send({ type: 'ready', ready: true, round });
+    host.send({ type: 'start', round });
+    for (const driver of remaining) {
+      const { players, grid } = driver.room();
+      assert.deepEqual(grid, expected);
+      assert.deepEqual(players.map(({ slot, name }) => ({ slot, name })), [
+        { slot: 'host', name: 'Ari' }, { slot: 'guest2', name: 'guest2' }, { slot: 'guest3', name: 'guest3' },
+      ]);
+    }
+  }
+  assert.equal(choices.length, 0);
 });

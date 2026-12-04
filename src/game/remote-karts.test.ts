@@ -33,3 +33,15 @@ test('rival poses animate independently and removing or clearing disposes each m
   assert.equal(scene.children.length, 0);
   assert.deepEqual(disposed, [second, first, third]);
 });
+
+test('remote grid position follows the room draw and map markers keep driver identity', () => {
+  const scene = new THREE.Scene();
+  const rivals = new RemoteKarts(scene, () => undefined);
+  const spawn = computeSpawnPosition(null);
+  rivals.add('guest3', 'pine', spawn, 'host', 'Avery');
+  rivals.add('host', 'ember', spawn, 'guest', 'Morgan');
+  const positions = rivals.mapPositions();
+  assert.deepEqual(positions.map(({ slot }) => slot), ['guest3', 'host']);
+  assert.ok(positions[0].x < positions[1].x);
+  assert.equal(positions[0].z, positions[1].z);
+});

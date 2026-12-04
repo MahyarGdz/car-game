@@ -67,6 +67,19 @@ test('accepts Coast rooms and constrains lap reports to the current race length'
   assert.equal(parseClientMessage(JSON.stringify({ ...lap, round: undefined })), null);
 });
 
+test('parses a unique starting order with empty positions retained after a driver leaves', () => {
+  const create = { type: 'create', course: 'forest', kart: 'pine', laps: 3, randomizedGrid: true };
+  assert.deepEqual(parseClientMessage(JSON.stringify(create)), create);
+  assert.equal(parseClientMessage(JSON.stringify({ ...create, randomizedGrid: 'yes' })), null);
+  const lobby = { ...joined.room, randomizedGrid: true, grid: [] };
+  assert.deepEqual(parseServerMessage(JSON.stringify({ type: 'room', room: lobby })), { type: 'room', room: lobby });
+  const room = { ...lobby, phase: 'racing', startAt: 1_699_999_999_000, grid: ['guest', 'guest3', 'host'] };
+  assert.deepEqual(parseServerMessage(JSON.stringify({ type: 'room', room })), { type: 'room', room });
+  for (const grid of [undefined, [], ['guest', 'guest'], ['guest', 'guest3'], ['guest', 'other', 'host']]) {
+    assert.equal(parseServerMessage(JSON.stringify({ type: 'room', room: { ...room, grid } })), null);
+  }
+});
+
 test('normalizes optional names from clients', () => {
   const create = { type: 'create', course: 'forest', kart: 'pine' };
   assert.deepEqual(parseClientMessage(JSON.stringify({ ...create, name: '  Ari  ' })), { ...create, name: 'Ari' });

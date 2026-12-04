@@ -2,12 +2,20 @@ import { KART_ROSTER, type KartId } from '../racing/KartRoster';
 import type { KartContactEffect } from './KartContacts';
 import { MAX_PLAYERS, MAX_PLAYER_NAME_LENGTH, PLAYER_SLOTS, PRIVATE_RACE_LAPS, parseServerMessage, ROOM_CODE_PATTERN, type ClientMessage, type CourseId, type KartPose, type PlayerSlot, type RoomIdentity, type RoomSnapshot, type ServerMessage } from './protocol';
 
+export type OnlineRaceStart = {
+  slot: PlayerSlot;
+  name?: string;
+  gridSlot: PlayerSlot;
+  opponents: (RoomIdentity & { gridSlot: PlayerSlot })[];
+  startsAt: number;
+};
+
 interface RaceControls {
   app: HTMLElement;
   course: CourseId;
   customMap: boolean;
   getKart(): KartId;
-  begin(options: { slot: PlayerSlot; opponents: RoomIdentity[]; startsAt: number }): void;
+  begin(options: OnlineRaceStart): void;
   kartContact(effect: KartContactEffect, impactSpeed: number): void;
   remotePose(slot: PlayerSlot, pose: KartPose): void;
   removeRival(slot: PlayerSlot): void;
@@ -228,7 +236,8 @@ export function mountRaceLobby(controls: RaceControls) {
     if (previous && snapshot.round < previous.round) return;
     const newRound = snapshot.round !== previous?.round;
     room = snapshot;
-    if (snapshot.laps !== PRIVATE_RACE_LAPS) {
+    const grid = snapshot.grid;
+    if (snapshot.laps !== PRIVATE_RACE_LAPS || snapshot.randomizedGrid !== true || !grid) {
       showEnd('Different race version', 'Refresh the game and ask the host to refresh before sharing a new invite.');
       return;
     }
@@ -259,13 +268,18 @@ export function mountRaceLobby(controls: RaceControls) {
           if (result.slot !== slot && !previous.results.some(r => r.slot === result.slot)) controls.rivalFinished(result.slot);
         }
       }
-      const opponents = snapshot.players.filter(p => p.slot !== slot);
-      if (!joinedRace && slot && opponents.length && snapshot.startAt !== null) {
+      if (!joinedRace && slot && snapshot.startAt !== null) {
+        const lineup = snapshot.players.map((player) => ({ ...player, gridSlot: PLAYER_SLOTS[grid.indexOf(player.slot)] }));
+        const local = lineup.find((player) => player.slot === slot);
+        if (!local || lineup.some((player) => !player.gridSlot)) {
+          showEnd('Starting grid unavailable', 'Ask the host to start a new round.');
+          return;
+        }
         const offset = clockOffset ?? (snapshot.serverNow - performance.now());
         joinedRace = true;
         panel.hidden = true;
         garage.inert = false;
-        controls.begin({ slot, opponents, startsAt: snapshot.startAt - offset });
+        controls.begin({ slot, name: local.name, gridSlot: local.gridSlot, opponents: lineup.filter((player) => player !== local), startsAt: snapshot.startAt - offset });
       }
       monitor.hidden = false;
       restart.hidden = slot !== 'host';
@@ -348,7 +362,7 @@ export function mountRaceLobby(controls: RaceControls) {
     }
     const name = nameInput.value.trim();
     try { localStorage.setItem(nameKey, name); } catch { /* Play without browser storage. */ }
-    const identity = name ? { name, laps: PRIVATE_RACE_LAPS } : { laps: PRIVATE_RACE_LAPS };
+    const identity = { ...(name ? { name } : {}), laps: PRIVATE_RACE_LAPS, randomizedGrid: true };
     const initial: InitialMessage = invitation === null ? { type: 'create', course: controls.course, kart: controls.getKart(), ...identity } :
       { type: 'join', roomCode: invitation, kart: controls.getKart(), ...identity };
     const handle = (msg: ServerMessage) => { if (token === generation) receive(msg); };

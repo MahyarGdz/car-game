@@ -6,7 +6,7 @@ import {
 } from 'crashcat';
 import * as THREE from 'three';
 import { buildWallColliders, createSphereBody } from './racing/Physics';
-import { TrackPath } from './racing/TrackPath';
+import { GROUND_Y, TrackPath } from './racing/TrackPath';
 import { Vehicle, type DriveInput } from './racing/Vehicle';
 import type { KartId } from './racing/KartRoster';
 
@@ -42,7 +42,8 @@ function kartOnFlatRoad() {
 }
 
 function slipAngle(kart: Vehicle): number {
-  const difference = kart.container.rotation.y - Math.atan2(kart.sphereVel.x, kart.sphereVel.z);
+  const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(kart.container.quaternion);
+  const difference = Math.atan2(forward.x, forward.z) - Math.atan2(kart.sphereVel.x, kart.sphereVel.z);
   return Math.abs(Math.atan2(Math.sin(difference), Math.cos(difference)));
 }
 
@@ -117,32 +118,33 @@ test('service braking and steering take the first Forest bends without leaving t
   }
 });
 
-test('kart contact separates the bodies and preserves the shove through grounded handling', () => {
+test('a medium kart contact ramps the shove over several grounded steps', () => {
   const struck = kartOnFlatRoad();
   const reference = kartOnFlatRoad();
   struck.drive(300, throttle);
   reference.drive(300, throttle);
   const { kart } = struck;
-  const position = kart.spherePos.clone();
-  const body = kart.rigidBody!;
-  const velocity = kart.sphereVel.clone();
-  assert.deepEqual(kart.sphereVel.toArray(), [...body.motionProperties.linearVelocity]);
+  const before = kart.spherePos.clone();
 
-  kart.applyKartContact({ deltaVx: 4, deltaVz: -7, yawImpulse: 1.75, separationX: 0.12, separationZ: -0.07 });
-  assert.ok(Math.abs(kart.spherePos.x - position.x - 0.12) < 1e-6);
-  assert.ok(Math.abs(kart.spherePos.z - position.z + 0.07) < 1e-6);
-  assert.ok(Math.abs(kart.sphereVel.x - velocity.x - 4) < 1e-6);
-  assert.ok(Math.abs(kart.sphereVel.z - velocity.z + 7) < 1e-6);
-  assert.equal(kart.sphereVel.y, velocity.y);
+  kart.applyKartContact({ deltaVx: 4, deltaVz: -7, yawImpulse: 0.5, separationX: 0.12, separationZ: -0.07 }, 18);
+  assert.deepEqual(kart.spherePos.toArray(), before.toArray());
 
-  const steering = { ...throttle, x: 1 };
-  struck.drive(1, steering);
-  reference.drive(1, steering);
-  assert.ok(kart.sphereVel.x - reference.kart.sphereVel.x > 3.6);
-  assert.ok(kart.sphereVel.z - reference.kart.sphereVel.z < -6.5);
-  assert.ok(kart.container.rotation.y - reference.kart.container.rotation.y > 0.025);
-  assert.deepEqual(kart.sphereVel.toArray(), [...body.motionProperties.linearVelocity]);
-  assert.ok(kart.modelVelocity.x > 3.7 && kart.modelVelocity.x < 4.2, 'Separation does not inflate visible travel');
+  let correctionX = 0;
+  for (let frame = 0; frame < 8; frame += 1) {
+    const previousX = kart.spherePos.x;
+    struck.drive(1, throttle);
+    reference.drive(1, throttle);
+    correctionX += kart.spherePos.x - previousX - kart.modelVelocity.x * step;
+    if (frame === 0) {
+      assert.ok(kart.sphereVel.x > 0.5 && kart.sphereVel.x < 1.1);
+      assert.ok(kart.sphereVel.z > reference.kart.sphereVel.z - 1.8);
+      assert.ok(kart.spherePos.x - previousX < 0.035);
+    }
+  }
+  assert.ok(kart.sphereVel.x > 2);
+  assert.ok(kart.sphereVel.z - reference.kart.sphereVel.z < -5.8);
+  assert.ok(kart.container.rotation.y > 0.02 && kart.container.rotation.y < 0.08);
+  assert.ok(Math.abs(correctionX - 0.12) < 1e-6, 'The overlap correction does not inflate wheel travel');
 });
 
 test('a centered rear bump adds forward speed without steering the kart', () => {
@@ -159,7 +161,7 @@ test('a centered rear bump adds forward speed without steering the kart', () => 
   assert.equal(struck.kart.container.rotation.y, 0);
 });
 
-test('a head-on Speedway impact can reverse travel and correct a late overlap', () => {
+test('a hard head-on Speedway impact changes speed before the next physics step', () => {
   const { kart, drive } = kartOnFlatRoad();
   kart.setSpeedway(true);
   drive(60, { ...throttle, z: 0 });
@@ -169,13 +171,32 @@ test('a head-on Speedway impact can reverse travel and correct a late overlap', 
   rigidBody.setLinearVelocity(world, body, [0, 0, 83]);
   rigidBody.setAngularVelocity(world, body, [166, 0, 0]);
 
-  kart.applyKartContact({ deltaVx: 0, deltaVz: -105, yawImpulse: 0, separationX: 0, separationZ: -3.5 });
-  assert.ok(Math.abs(kart.spherePos.z - start + 3.5) < 1e-6);
-  assert.ok(Math.abs(kart.sphereVel.z + 22) < 1e-6);
+  kart.applyKartContact({ deltaVx: 0, deltaVz: -81, yawImpulse: 0, separationX: 0, separationZ: -0.12 }, 160);
+  assert.equal(kart.spherePos.z, start);
+  assert.ok(Math.abs(kart.sphereVel.z - 2) < 1e-6);
 
-  drive(1, throttle);
-  assert.ok(kart.sphereVel.z < -20);
-  assert.ok(kart.spherePos.z < start - 3.8);
+  drive(6, throttle);
+  assert.ok(kart.sphereVel.z > 0 && kart.sphereVel.z < 5);
+  assert.ok(Math.abs(kart.spherePos.z - start) < 0.3);
+});
+
+test('a light side rub near rest cannot launch the kart or push its correction through a rail', () => {
+  const { kart, world, drive } = kartOnFlatRoad();
+  const idle = { ...throttle, z: 0 };
+  drive(60, idle);
+  const x = kart.spherePos.x;
+  rigidBody.create(world, {
+    shape: box.create({ halfExtents: [0.1, 0.6, 8] }), motionType: MotionType.STATIC,
+    objectLayer: world._OL_STATIC, position: [x + 0.63, GROUND_Y + 0.6, kart.spherePos.z], friction: 0, restitution: 0,
+  });
+  kart.applyKartContact({ deltaVx: 4, deltaVz: -2, yawImpulse: 0.45, separationX: 0.12, separationZ: 0 }, 5);
+  for (let frame = 0; frame < 18; frame += 1) {
+    drive(1, idle);
+    assert.ok(kart.spherePos.x < x + 0.045);
+    assert.ok(kart.sphereVel.length() < 1.5);
+    assert.ok(kart.sphereVel.z > -0.4);
+  }
+  assert.ok(Math.abs(kart.container.rotation.y) < 0.1);
 });
 
 test('kart tunes use measured road speed for progressive gear changes and distinct pace', () => {
@@ -205,6 +226,30 @@ test('kart tunes use measured road speed for progressive gear changes and distin
   assert.ok(speeds.get('ember')! > speeds.get('pine')! + 1.5);
   assert.ok(speeds.get('pine')! > speeds.get('glacier')! + 0.5);
   assert.ok(speeds.get('ember')! < 27);
+});
+
+test('Coastal Pass keeps different kart and boost paces at lower road speeds than Speedway', () => {
+  const normalSpeeds = new Map<KartId, number>();
+  const nitroSpeeds = new Map<KartId, number>();
+  for (const id of ['pine', 'ember', 'glacier'] as const) {
+    const { kart, drive } = kartOnFlatRoad();
+    kart.setKart(id);
+    kart.setCoursePace('coast');
+    kart.respawnAt([3.5, GROUND_Y + 0.5, -205], 0);
+    drive(720, throttle);
+    const normal = kart.sphereVel.z * 3.6;
+    kart.nitro = 1;
+    drive(180, { ...throttle, nitro: true });
+    const nitro = kart.sphereVel.z * 3.6;
+    assert.ok(normal > 105 && normal < 130, `${id} stock coast pace: ${normal.toFixed(1)} km/h`);
+    assert.ok(nitro > 134 && nitro < 156, `${id} nitro coast pace: ${nitro.toFixed(1)} km/h`);
+    normalSpeeds.set(id, normal);
+    nitroSpeeds.set(id, nitro);
+  }
+  for (const speeds of [normalSpeeds, nitroSpeeds]) {
+    assert.ok(speeds.get('ember')! > speeds.get('pine')! + 8);
+    assert.ok(speeds.get('pine')! > speeds.get('glacier')! + 3);
+  }
 });
 
 test('switching a kart keeps exhaust effects aligned with the model at any track position', () => {
@@ -254,7 +299,12 @@ test('a trail-braked drift retains slip, allows countersteer and regains grip on
   const unbraked = kartOnFlatRoad();
   for (const fixture of [normal, drifting, unbraked]) fixture.drive(150, throttle);
   normal.drive(30, { ...throttle, x: 1 });
-  for (const fixture of [drifting, unbraked]) fixture.drive(30, { ...throttle, x: 1, drift: true });
+  for (const fixture of [drifting, unbraked]) {
+    for (let frame = 0; frame < 30; frame += 1) {
+      fixture.drive(1, { ...throttle, x: 1, drift: true });
+      assert.equal(fixture.kart.airborne, false);
+    }
+  }
   assert.ok(slipAngle(drifting.kart) > slipAngle(normal.kart) + 0.2);
 
   drifting.drive(18, { ...throttle, x: -1, z: -0.45, drift: true });

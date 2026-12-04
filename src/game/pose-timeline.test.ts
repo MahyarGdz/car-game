@@ -68,3 +68,19 @@ test('sender clock reflects real elapsed time when a browser throttles physics',
   const afterGap = timeline.sample(3270)!;
   assert.ok(afterGap.x < 10, 'Extrapolation uses the slower observed real-time speed');
 });
+
+test('nearby rivals track observed movement with less delay and transition without jumping', () => {
+  const close = new PoseTimeline(), far = new PoseTimeline();
+  for (let t = 0; t <= 300; t += 50) {
+    close.push(pose(t, t * 0.05), t);
+    far.push(pose(t, t * 0.05), t);
+  }
+  const nearPosition = close.sample(300, 3)!.x;
+  const farPosition = far.sample(300, 80)!.x;
+  assert.ok(nearPosition > farPosition + 3);
+  assert.ok(nearPosition < 15);
+  const leaving = close.sample(316, 80)!.x;
+  const approaching = far.sample(316, 3)!.x;
+  assert.ok(leaving >= nearPosition && leaving - nearPosition <= 1);
+  assert.ok(approaching - farPosition <= 1.01);
+});

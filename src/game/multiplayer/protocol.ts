@@ -31,6 +31,9 @@ export type RoomSnapshot = {
   code: string;
   course: CourseId;
   laps?: number;
+  randomizedGrid?: boolean;
+  /** Driver identities in physical starting order, indexed by PLAYER_SLOTS. */
+  grid?: PlayerSlot[];
   round: number;
   phase: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: RoomPlayer[];
@@ -41,8 +44,8 @@ export type RoomSnapshot = {
 };
 
 export type ClientMessage =
-  | { type: 'create'; course: CourseId; kart: KartId; name?: string; laps?: number }
-  | { type: 'join'; roomCode: string; kart: KartId; name?: string; laps?: number }
+  | { type: 'create'; course: CourseId; kart: KartId; name?: string; laps?: number; randomizedGrid?: boolean }
+  | { type: 'join'; roomCode: string; kart: KartId; name?: string; laps?: number; randomizedGrid?: boolean }
   | { type: 'ready'; ready: boolean; round?: number }
   | { type: 'kart'; kart: KartId; round?: number }
   | { type: 'start'; round?: number }
@@ -116,15 +119,21 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   const value = parseRecord(raw);
   if (!value) return null;
 
-  const { type, kart, course, roomCode, ready, seq, sentAt, name, round, laps, completedLaps } = value;
+  const { type, kart, course, roomCode, ready, seq, sentAt, name, round, laps, completedLaps, randomizedGrid } = value;
   if (round !== undefined && !isRound(round)) return null;
   const scope = round === undefined ? {} : { round };
   switch (type) {
     case 'create':
     case 'join': {
-      if (!isKartId(kart) || (name !== undefined && typeof name !== 'string') || (laps !== undefined && !isRound(laps))) return null;
+      if (!isKartId(kart) || (name !== undefined && typeof name !== 'string') || (laps !== undefined && !isRound(laps)) ||
+        (randomizedGrid !== undefined && typeof randomizedGrid !== 'boolean')) return null;
       const selectedName = typeof name === 'string' ? normalizePlayerName(name) : '';
-      const identity = { kart, ...(selectedName ? { name: selectedName } : {}), ...(laps === undefined ? {} : { laps }) };
+      const identity = {
+        kart,
+        ...(selectedName ? { name: selectedName } : {}),
+        ...(laps === undefined ? {} : { laps }),
+        ...(randomizedGrid === undefined ? {} : { randomizedGrid }),
+      };
       if (type === 'create') return isCourse(course) ? { type, course, ...identity } : null;
       return typeof roomCode === 'string' && ROOM_CODE_PATTERN.test(roomCode) ? { type, roomCode, ...identity } : null;
     }
@@ -175,9 +184,16 @@ function isRoomPlayer(value: unknown): value is RoomPlayer {
     (value.completedLaps === undefined || isLapCount(value.completedLaps)) && isRoomIdentity(value);
 }
 
+function isGrid(value: unknown, players: RoomPlayer[], phase: RoomSnapshot['phase']): value is PlayerSlot[] {
+  if (!Array.isArray(value)) return false;
+  if (phase === 'lobby') return value.length === 0;
+  return value.length >= 2 && value.length <= MAX_PLAYERS && value.every(isSlot) &&
+    new Set(value).size === value.length && players.every(({ slot }) => value.includes(slot));
+}
+
 function isRoom(value: unknown): value is RoomSnapshot {
   if (!isRecord(value)) return false;
-  const { code, course, round, laps, phase, players, departures, startAt, serverNow, results } = value;
+  const { code, course, round, laps, randomizedGrid, grid, phase, players, departures, startAt, serverNow, results } = value;
   return typeof code === 'string' && ROOM_CODE_PATTERN.test(code) &&
     isCourse(course) &&
     (laps === undefined || isRound(laps)) &&
@@ -186,6 +202,8 @@ function isRoom(value: unknown): value is RoomSnapshot {
     Array.isArray(players) && players.length >= 1 && players.length <= MAX_PLAYERS &&
     players.every(isRoomPlayer) &&
     new Set(players.map(({ slot }) => slot)).size === players.length &&
+    (randomizedGrid === undefined || typeof randomizedGrid === 'boolean') &&
+    ((randomizedGrid !== true && grid === undefined) || isGrid(grid, players, phase)) &&
     Array.isArray(departures) && departures.length <= MAX_ROOM_DEPARTURES && departures.every(isRoomIdentity) &&
     (startAt === null || isTime(startAt)) && isTime(serverNow) &&
     Array.isArray(results) && results.length <= MAX_PLAYERS &&

@@ -50,6 +50,7 @@ type Room = {
   code: string;
   course: CourseId;
   round: number;
+  grid: PlayerSlot[];
   phase: RoomSnapshot['phase'];
   players: Player[];
   departures: RoomIdentity[];
@@ -65,11 +66,22 @@ type RoomAuthorityOptions = {
   createRoomCode?: () => string;
   maxRooms?: number;
   maxConnections?: number;
+  randomGridIndex?: (limit: number) => number;
 };
 
 export function generateRoomCode(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(9));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function randomIndex(limit: number): number {
+  const range = 2 ** 32;
+  const unbiasedRange = range - range % limit;
+  const value = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(value);
+  } while (value[0] >= unbiasedRange);
+  return value[0] % limit;
 }
 
 function now(): number {
@@ -85,6 +97,7 @@ export function createRoomAuthority({
   createRoomCode = generateRoomCode,
   maxRooms = 128,
   maxConnections = MAX_ROOM_CONNECTIONS,
+  randomGridIndex = randomIndex,
 }: RoomAuthorityOptions = {}): RoomAuthority {
   const rooms = new Map<string, Room>();
   const peers = new Set<Peer>();
@@ -109,6 +122,8 @@ export function createRoomAuthority({
       code: room.code,
       course: room.course,
       laps: PRIVATE_RACE_LAPS,
+      randomizedGrid: true,
+      grid: room.grid.slice(),
       round: room.round,
       phase: room.phase,
       players: room.players.map((player) => ({ ...identity(player), ready: player.ready, completedLaps: player.completedLaps })),
@@ -206,7 +221,7 @@ export function createRoomAuthority({
         const code = createRoomCode();
         if (!ROOM_CODE_PATTERN.test(code) || rooms.has(code)) continue;
         const room: Room = {
-          code, course, round: 1, phase: 'lobby', players: [], departures: [], startAt: null, results: [], timer: null, updateRevision: 0, contacts: new KartContacts(),
+          code, course, round: 1, grid: [], phase: 'lobby', players: [], departures: [], startAt: null, results: [], timer: null, updateRevision: 0, contacts: new KartContacts(),
         };
         rooms.set(code, room);
         expireAfter(room, LOBBY_TIMEOUT_MS);
@@ -230,6 +245,12 @@ export function createRoomAuthority({
       return error(peer, 'not-ready', 'At least two drivers must join, and everyone must be ready.');
     }
 
+    const grid = room.players.map(({ slot }) => slot);
+    for (let index = grid.length - 1; index > 0; index--) {
+      const other = randomGridIndex(index + 1);
+      [grid[index], grid[other]] = [grid[other], grid[index]];
+    }
+    room.grid = grid;
     room.contacts.clear();
     room.phase = 'countdown';
     room.startAt = now() + countdownMs;
@@ -243,6 +264,7 @@ export function createRoomAuthority({
 
     room.round++;
     room.phase = 'lobby';
+    room.grid = [];
     room.startAt = null;
     room.results = [];
     room.contacts.clear();
@@ -277,7 +299,9 @@ export function createRoomAuthority({
     }
     if (message.type === 'create' || message.type === 'join') {
       if (peer.member) return error(peer, 'already-joined', 'Leave your current room first.');
-      if (message.laps !== PRIVATE_RACE_LAPS) return error(peer, 'room-unavailable', 'Refresh the game to play three-lap private races.');
+      if (message.laps !== PRIVATE_RACE_LAPS || message.randomizedGrid !== true) {
+        return error(peer, 'room-unavailable', 'Refresh the game to use the current private race rules.');
+      }
       if (message.type === 'create') return create(peer, message.course, message.kart, message.name);
       const room = rooms.get(message.roomCode);
       if (!room) return error(peer, 'room-not-found', 'This room no longer exists.');

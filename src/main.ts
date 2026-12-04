@@ -21,6 +21,7 @@ import { createKartModel } from './game/racing/KartModel';
 import { DEFAULT_KART_ID, KART_ROSTER, type KartId } from './game/racing/KartRoster';
 import { ColorMapGLTFLoader } from './game/racing/Loader';
 import { onlineGridPose } from './game/racing/OnlineGrid';
+import { createDriverNameplate, driverLabel, removeDriverNameplate } from './game/racing/DriverNameplate';
 import { SLOT_COLORS } from './game/racing/GridColors';
 import { COAST_CELLS, COAST_TRACK_ID, buildCoastColliders, coastHeight } from './game/racing/CoastCourse';
 import { buildCoastScenery } from './game/racing/CoastScenery';
@@ -32,10 +33,10 @@ import { buildWallColliders, createSphereBody, raceImpactSpeed } from './game/ra
 import { buildTrack, computeSpawnPosition, computeTrackBounds, decodeCells, FOREST_COURSE_SCALE, FOREST_ROAD_PROFILE, FOREST_TRACK_ID, ROAD_Y, TRACK_CELLS, SPEEDWAY_CELLS, SPEEDWAY_TRACK_ID, type TrackCell } from './game/racing/Track';
 import { TrackPath } from './game/racing/TrackPath';
 import { RaceScorer } from './game/racing/Scoring';
-import { DRIFT_TIERS, MAX_PLAYER_SPEED, SPEEDWAY_MAX_PLAYER_SPEED, Vehicle, type DriveInput } from './game/racing/Vehicle';
+import { COAST_MAX_PLAYER_SPEED, DRIFT_TIERS, MAX_PLAYER_SPEED, SPEEDWAY_MAX_PLAYER_SPEED, Vehicle, type DriveInput } from './game/racing/Vehicle';
 import { LapTracker, formatRaceTime } from './game/racing/timing';
 import type { KartContactEffect } from './game/multiplayer/KartContacts';
-import { mountRaceLobby } from './game/multiplayer/Lobby';
+import { mountRaceLobby, type OnlineRaceStart } from './game/multiplayer/Lobby';
 import { PLAYER_SLOTS, PRIVATE_RACE_LAPS, type RoomIdentity, type KartPose, type PlayerSlot } from './game/multiplayer/protocol';
 
 type PhysicsWorld = World & { _OL_MOVING: number; _OL_STATIC: number };
@@ -224,7 +225,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   let probeGrid: LightProbeGridWebGL | null = null;
   let online = false;
   const finishedRivals = new Set<PlayerSlot>();
-  let beginOnline: ((slot: PlayerSlot, opponents: RoomIdentity[], startsAt: number) => void) | null = null;
+  let beginOnline: ((race: OnlineRaceStart) => void) | null = null;
   let applyKartContact: ((effect: KartContactEffect, impactSpeed: number) => void) | null = null;
   let applyRemotePose: ((slot: PlayerSlot, pose: KartPose) => void) | null = null;
   let removeRival: ((slot: PlayerSlot) => void) | null = null;
@@ -232,7 +233,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const lobby = mountRaceLobby({
     app, course, customMap: Boolean(encodedMap),
     getKart: () => selectedKart,
-    begin: ({ slot, opponents, startsAt }) => beginOnline?.(slot, opponents, startsAt),
+    begin: race => beginOnline?.(race),
     kartContact: (effect, speed) => applyKartContact?.(effect, speed),
     remotePose: (slot, pose) => applyRemotePose?.(slot, pose),
     removeRival: (slot) => removeRival?.(slot),
@@ -305,7 +306,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     kicker.textContent = courseKicker;
     if (mode === 'intro') {
       title.innerHTML = coast ? 'Coastal <em>Pass</em>' : speedway ? 'Pine <em>Speedway</em>' : 'Pine <em>Circuit</em>';
-      copy.textContent = coast ? 'Cross the sea bridge and climb the mountain pass.' : speedway
+      copy.textContent = coast ? 'Cross the sea bridge and climb the mountain pass with the coastal gearing.' : speedway
         ? 'Build speed on the straights. Watch the distance boards and brake before the bends.'
         : 'Find your line through the pines and beat your best lap.';
       if (!encodedMap && new URLSearchParams(location.search).has('room')) {
@@ -462,7 +463,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     const vehicle = new Vehicle(spawn.position, spawn.angle);
     vehicle.rigidBody = body; vehicle.physicsWorld = world;
     vehicle.setKart(selectedKart);
-    vehicle.setSpeedway(fastCourse);
+    vehicle.setCoursePace(course);
     vehicle.ground = heightAt;
     const vehicleGroup = vehicle.init(createKartModel(undefined, selectedKart));
     vehicleGroup.position.set(spawn.position[0], spawn.position[1] - 0.5, spawn.position[2]);
@@ -475,7 +476,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     const recordId = () => selectedKart === DEFAULT_KART_ID ? trackId : `${trackId}.${selectedKart}`;
     const driftMarks = new DriftMarks(scene, trackId);
     let lapTracker = new LapTracker(cells, recordId(), true, scale);
-    const maxTrackSpeed = fastCourse ? SPEEDWAY_MAX_PLAYER_SPEED : MAX_PLAYER_SPEED;
+    const maxTrackSpeed = coast ? COAST_MAX_PLAYER_SPEED : speedway ? SPEEDWAY_MAX_PLAYER_SPEED : MAX_PLAYER_SPEED;
     let scorer = new RaceScorer(cells, recordId(), maxTrackSpeed, true, scale);
     const trackPath = new TrackPath(cells, roadProfile?.halfWidth);
     const formatScore = (value: number) => Math.floor(value).toString().padStart(6, '0');
@@ -521,7 +522,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     let onlineFinished = false;
     let onlineFinishElapsed = 0;
     let lastPoseSent = 0;
-    const rivals = new RemoteKarts(scene, disposeObject);
+    const rivals = new RemoteKarts(scene, disposeObject, app.ownerDocument);
+    let selfNameplate: THREE.Sprite | null = null;
     const mapPanel = get<HTMLElement>('.track-map');
     const mapKey = get<HTMLElement>('.map-key');
     const mapCanvas = get<HTMLCanvasElement>('#map-canvas');
@@ -538,7 +540,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
         const badge = document.createElement('b');
         badge.textContent = String(number);
         badge.style.color = SLOT_COLORS[driver.slot];
-        const name = driver.name || `Driver ${number}`;
+        const name = driverLabel(driver.slot, driver.name);
         label.title = name;
         label.append(badge, document.createTextNode(' ' + name));
         mapKey.append(label);
@@ -551,6 +553,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     const courseMode = get<HTMLElement>('.race-mark span');
     const networkHeading = new THREE.Vector3();
     clearOnline = () => {
+      removeDriverNameplate(selfNameplate);
+      selfNameplate = null;
       mapSlot = null;
       setMapNames([]);
       onlineFinished = false;
@@ -559,17 +563,20 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
       rivals.clear(); onlineCountdown.hidden = true;
       vehicle.respawnPoint = soloSpawn;
     };
-    beginOnline = (slot, opponents, startsAt) => {
+    beginOnline = ({ slot, gridSlot, name, opponents, startsAt }) => {
+      removeDriverNameplate(selfNameplate);
+      selfNameplate = createDriverNameplate(app.ownerDocument, slot, name);
+      vehicleGroup.add(selfNameplate);
       mapSlot = slot;
       setMapNames(opponents);
       rivals.clear();
       finishedRivals.clear();
       online = true; onlineFinished = false; onlineStart = startsAt; lastPoseSent = 0;
       onlineCountdown.textContent = '';
-      vehicle.respawnPoint = { position: onlineGridPose(spawn, slot), heading: spawn.angle };
+      vehicle.respawnPoint = { position: onlineGridPose(spawn, gridSlot), heading: spawn.angle };
       restartAtGrid();
       courseMode.textContent = `ONLINE RACE · ${PRIVATE_RACE_LAPS} LAPS`;
-      for (const opponent of opponents) rivals.add(opponent.slot, opponent.kart, spawn);
+      for (const opponent of opponents) rivals.add(opponent.slot, opponent.kart, spawn, opponent.gridSlot, opponent.name);
       input.clear(); touchControls.clear(); touchPointers.clear();
       paused = false; inGarage = false; overlay.hidden = true; gameAudio?.setPaused(false);
       pause.textContent = '×'; pause.setAttribute('aria-label', 'Leave online race');
@@ -577,7 +584,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     };
     applyKartContact = (effect, speed) => {
       if (!online || onlineFinished || paused) return;
-      vehicle.applyKartContact(effect);
+      vehicle.applyKartContact(effect, speed);
       pendingKartImpactSpeed = Math.max(pendingKartImpactSpeed, speed);
     };
     applyRemotePose = (slot, pose) => rivals.setPose(slot, pose);
@@ -627,7 +634,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
           onlineCountdown.textContent = String(remaining);
         } else if (finishedRivals.size === 0) onlineCountdown.hidden = true;
       }
-      rivals.update(now);
+      rivals.update(now, vehicleGroup.position);
       if (!paused && !waitingForStart) {
         const touchNitro = touchControls.has('nitro');
         const braking = touchControls.has('brake') || input.has('KeyS') || input.has('ArrowDown');

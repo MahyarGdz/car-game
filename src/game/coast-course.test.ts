@@ -24,7 +24,7 @@ function coastalKart(z: number, heading = 0) {
   const x = COAST_BRIDGE.x;
   const spawn: [number, number, number] = [x, coastHeight(x, z) + 0.5, z];
   const kart = new Vehicle(spawn, heading);
-  kart.setSpeedway(true);
+  kart.setCoursePace('coast');
   const body = createSphereBody(world, spawn);
   kart.rigidBody = body;
   kart.physicsWorld = world;
@@ -80,7 +80,7 @@ test('a vehicle crosses both bridge joints at speed and climbs the coast with tr
       assert.ok(kart.sphereVel.z > 10);
     }
   }
-  assert.ok(bridgeFrames > 60 && bridgeTopSpeed > 30);
+  assert.ok(bridgeFrames > 60 && bridgeTopSpeed > 16);
   assert.ok(kart.spherePos.z >= 200);
   assert.ok(kart.spherePos.y > COAST_BRIDGE.deckY + 4);
   assert.ok(Math.abs(kart.spherePos.y - 0.5 - coastHeight(kart.spherePos.x, kart.spherePos.z)) < 0.06);
@@ -103,4 +103,31 @@ test('downhill braking and bridge rails still constrain the rolling body', () =>
   assert.ok(bridge.kart.spherePos.x < COAST_BRIDGE.x + COAST_DECK_HALF_WIDTH);
   assert.ok(bridge.kart.sphereVel.x < 4);
   assert.ok(bridge.kart.spherePos.y - 0.5 > COAST_BRIDGE.deckY - 0.04);
+});
+
+test('the fastest Coastal kart stays below 160 km/h on a downhill with stacked boost', () => {
+  const start = 222;
+  const { kart, world, body, drive } = coastalKart(start, Math.PI);
+  kart.setKart('ember');
+  for (let frame = 0; frame < 60; frame += 1) drive({ ...throttle, z: 0 });
+
+  const slope = (coastHeight(COAST_BRIDGE.x, start + 0.05) - coastHeight(COAST_BRIDGE.x, start - 0.05)) / 0.1;
+  rigidBody.setLinearVelocity(world, body, [0, -40 * slope, -40]);
+  rigidBody.setAngularVelocity(world, body, [-80, 0, 0]);
+  kart.linearSpeed = 40 / 10.45;
+  kart.nitro = 1;
+  kart.applyBoost(3.1, 5, 'pad');
+
+  let speed = 40;
+  let peak = speed;
+  for (let frame = 0; frame < 160; frame += 1) {
+    drive({ ...throttle, nitro: true });
+    const nextSpeed = Math.hypot(kart.sphereVel.x, kart.sphereVel.z);
+    assert.ok(Math.abs(nextSpeed - speed) < 0.95, 'The coast governor does not snap velocity between steps');
+    assert.equal(kart.airborne, false);
+    speed = nextSpeed;
+    peak = Math.max(peak, speed);
+  }
+  assert.ok(kart.spherePos.z < start - 105);
+  assert.ok(peak * 3.6 > 150 && peak * 3.6 < 160, `Downhill peak: ${(peak * 3.6).toFixed(1)} km/h`);
 });

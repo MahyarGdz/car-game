@@ -16,6 +16,8 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 export class PoseTimeline {
   private samples: KartPose[] = [];
   private playback = -Infinity;
+  private buffer = BUFFER_MS;
+  private previousFrame: number | null = null;
   private offsets: { at: number; value: number }[] = [];
   private offset = 0;
 
@@ -31,6 +33,7 @@ export class PoseTimeline {
         this.samples = [];
         this.offsets = [];
         this.playback = -Infinity;
+        this.previousFrame = null;
       }
     }
     this.offsets.push({ at: receivedAt, value: receivedAt - pose.sampleTime });
@@ -40,9 +43,16 @@ export class PoseTimeline {
     if (this.samples.length > MAX_SAMPLES) this.samples.shift();
   }
 
-  sample(now: number): KartPose | null {
+  sample(now: number, distanceToPlayer = Infinity): KartPose | null {
     if (!this.samples.length || !Number.isFinite(now)) return null;
-    this.playback = Math.max(this.playback, now - this.offset - BUFFER_MS);
+    // Nearby rivals need to appear close to their current position for bumper contact.
+    // Slew the playback delay as distance changes so crossing that range cannot snap a kart.
+    const proximity = clamp((distanceToPlayer - 12) / 30, 0, 1);
+    const targetBuffer = 32 + (BUFFER_MS - 32) * proximity;
+    const adjustment = this.previousFrame === null ? BUFFER_MS : clamp(now - this.previousFrame, 0, 100) * 0.25;
+    this.buffer += clamp(targetBuffer - this.buffer, -adjustment, adjustment);
+    this.previousFrame = now;
+    this.playback = Math.max(this.playback, now - this.offset - this.buffer);
     const t = this.playback;
     while (this.samples.length > 2 && this.samples[1].sampleTime <= t) this.samples.shift();
     const first = this.samples[0];

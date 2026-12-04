@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import type { KartPose, PlayerSlot } from '../multiplayer/protocol';
-import { SLOT_COLORS } from './GridColors';
+import { createDriverNameplate, removeDriverNameplate } from './DriverNameplate';
 import { createKartModel } from './KartModel';
 import type { KartId } from './KartRoster';
 import { onlineGridPose } from './OnlineGrid';
 import { PoseTimeline } from './PoseTimeline';
 
-type RemoteKart = { group: THREE.Group; timeline: PoseTimeline; steer: number; wheels: THREE.Object3D[]; pivots: THREE.Group[] };
+type RemoteKart = { nameplate: THREE.Sprite | null; group: THREE.Group; timeline: PoseTimeline; steer: number; wheels: THREE.Object3D[]; pivots: THREE.Group[] };
 
 /** Owns visual-only opponent models; physics remains local to each player. */
 export class RemoteKarts {
@@ -14,9 +14,9 @@ export class RemoteKarts {
   private readonly targetPosition = new THREE.Vector3();
   private readonly previousPosition = new THREE.Vector3();
 
-  constructor(private readonly scene: THREE.Scene, private readonly dispose: (object: THREE.Object3D) => void) {}
+  constructor(private readonly scene: THREE.Scene, private readonly dispose: (object: THREE.Object3D) => void, private readonly document?: Document) {}
 
-  add(slot: PlayerSlot, kart: KartId, spawn: { position: [number, number, number]; angle: number }): void {
+  add(slot: PlayerSlot, kart: KartId, spawn: { position: [number, number, number]; angle: number }, gridSlot: PlayerSlot = slot, name?: string): void {
     this.remove(slot);
     const group = new THREE.Group();
     const model = createKartModel(undefined, kart);
@@ -29,12 +29,12 @@ export class RemoteKarts {
       const pivot = new THREE.Group(); pivot.position.copy(wheel.position); wheel.parent.add(pivot);
       wheel.position.set(0, 0, 0); pivot.add(wheel); pivots.push(pivot);
     }
-    const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.23), new THREE.MeshBasicMaterial({ color: SLOT_COLORS[slot] }));
-    marker.position.y = 2.15; group.add(marker);
-    const grid = onlineGridPose(spawn, slot);
+    const nameplate = this.document ? createDriverNameplate(this.document, slot, name) : null;
+    if (nameplate) group.add(nameplate);
+    const grid = onlineGridPose(spawn, gridSlot);
     group.position.set(grid[0], grid[1] - 0.5, grid[2]);
     group.rotation.y = spawn.angle; this.scene.add(group);
-    this.rivals.set(slot, { group, timeline: new PoseTimeline(), steer: 0, wheels, pivots });
+    this.rivals.set(slot, { group, nameplate, timeline: new PoseTimeline(), steer: 0, wheels, pivots });
   }
 
   mapPositions() {
@@ -49,14 +49,16 @@ export class RemoteKarts {
   remove(slot: PlayerSlot): void {
     const rival = this.rivals.get(slot);
     if (!rival) return;
+    removeDriverNameplate(rival.nameplate);
     this.scene.remove(rival.group); this.dispose(rival.group); this.rivals.delete(slot);
   }
 
   clear(): void { for (const slot of this.rivals.keys()) this.remove(slot); }
 
-  update(now = performance.now()): void {
+  update(now = performance.now(), localPosition?: THREE.Vector3): void {
     for (const rival of this.rivals.values()) {
-      const target = rival.timeline.sample(now);
+      const distanceToPlayer = localPosition ? rival.group.position.distanceTo(localPosition) : Infinity;
+      const target = rival.timeline.sample(now, distanceToPlayer);
       if (!target) continue;
       const { group } = rival;
       this.targetPosition.set(target.x, target.y, target.z);
