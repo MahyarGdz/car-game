@@ -61,6 +61,64 @@ test('regular steering changes the heading before momentum follows', () => {
   assert.ok(kart.sphereVel.x < -2.7 && kart.sphereVel.x > -3.8);
 });
 
+test('kart contact separates the bodies and preserves the shove through grounded handling', () => {
+  const struck = kartOnFlatRoad();
+  const reference = kartOnFlatRoad();
+  struck.drive(300, throttle);
+  reference.drive(300, throttle);
+  const { kart } = struck;
+  const position = kart.spherePos.clone();
+  const velocity = kart.sphereVel.clone();
+
+  kart.applyKartContact({ deltaVx: 4, deltaVz: -7, yawImpulse: 1.75, separationX: 0.12, separationZ: -0.07 });
+  assert.ok(Math.abs(kart.spherePos.x - position.x - 0.12) < 1e-6);
+  assert.ok(Math.abs(kart.spherePos.z - position.z + 0.07) < 1e-6);
+  assert.ok(Math.abs(kart.sphereVel.x - velocity.x - 4) < 1e-6);
+  assert.ok(Math.abs(kart.sphereVel.z - velocity.z + 7) < 1e-6);
+  assert.equal(kart.sphereVel.y, velocity.y);
+
+  const steering = { ...throttle, x: 1 };
+  struck.drive(1, steering);
+  reference.drive(1, steering);
+  assert.ok(kart.sphereVel.x - reference.kart.sphereVel.x > 3.7);
+  assert.ok(kart.sphereVel.z - reference.kart.sphereVel.z < -6.5);
+  assert.ok(kart.container.rotation.y - reference.kart.container.rotation.y > 0.025);
+  assert.ok(Math.abs(kart.modelVelocity.x - kart.sphereVel.x) < 0.1);
+});
+
+test('a centered rear bump adds forward speed without steering the kart', () => {
+  const struck = kartOnFlatRoad();
+  const reference = kartOnFlatRoad();
+  const coasting = { ...throttle, z: 0 };
+  struck.drive(60, coasting);
+  reference.drive(60, coasting);
+
+  struck.kart.applyKartContact({ deltaVx: 0, deltaVz: 5, yawImpulse: 0, separationX: 0, separationZ: 0.12 });
+  struck.drive(6, coasting);
+  reference.drive(6, coasting);
+  assert.ok(struck.kart.sphereVel.z - reference.kart.sphereVel.z > 3.5);
+  assert.equal(struck.kart.container.rotation.y, 0);
+});
+
+test('a head-on Speedway impact can reverse travel and correct a late overlap', () => {
+  const { kart, drive } = kartOnFlatRoad();
+  kart.setSpeedway(true);
+  drive(60, { ...throttle, z: 0 });
+  const body = kart.rigidBody!;
+  const world = kart.physicsWorld!;
+  const start = kart.spherePos.z;
+  rigidBody.setLinearVelocity(world, body, [0, 0, 83]);
+  rigidBody.setAngularVelocity(world, body, [166, 0, 0]);
+
+  kart.applyKartContact({ deltaVx: 0, deltaVz: -105, yawImpulse: 0, separationX: 0, separationZ: -3.5 });
+  assert.ok(Math.abs(kart.spherePos.z - start + 3.5) < 1e-6);
+  assert.ok(Math.abs(kart.sphereVel.z + 22) < 1e-6);
+
+  drive(1, throttle);
+  assert.ok(kart.sphereVel.z < -20);
+  assert.ok(kart.spherePos.z < start - 3.8);
+});
+
 test('kart tunes use measured road speed for progressive gear changes and distinct pace', () => {
   const speeds = new Map<KartId, number>();
   for (const id of ['pine', 'ember', 'glacier'] as const) {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { rigidBody, type RigidBody, type World } from 'crashcat';
+import { rigidBody, ShapeType, type RigidBody, type World } from 'crashcat';
 import { automaticGear, engineRpm, RPM_IDLE, type Gear } from './Transmission';
 import { GROUND_Y } from './TrackPath';
 import { DEFAULT_KART_ID, type KartId } from './KartRoster';
@@ -39,6 +39,7 @@ export const TIER_COLORS = [0x4fc3ff, 0xffa23a, 0xd66bff] as const;
 export type DriveInput = { x: number; z: number; touchActive: boolean; drift?: boolean; nitro?: boolean };
 export type ItemKind = 'turbo' | 'shield' | 'oil' | 'zap';
 export type BoostKind = 'drift1' | 'drift2' | 'drift3' | 'pad' | 'land' | 'item' | 'start';
+type KartContact = { deltaVx: number; deltaVz: number; yawImpulse: number; separationX: number; separationZ: number };
 type PhysicsWorld = World;
 const lerpAngle = (from: number, to: number, amount: number): number => {
   let difference = to - from;
@@ -237,6 +238,32 @@ export class Vehicle {
     this.boost = Math.min(MAX_BOOST, this.boostTime > 0 ? Math.max(this.boost, power) + 0.55 : power);
     this.boostTime = Math.max(this.boostTime, duration);
     this.onBoost?.(kind);
+  }
+
+  applyKartContact({ deltaVx, deltaVz, yawImpulse, separationX, separationZ }: KartContact): void {
+    const body = this.rigidBody;
+    const world = this.physicsWorld;
+    if (!body || !world) return;
+
+    if (separationX !== 0 || separationZ !== 0) {
+      const [x, y, z] = body.position;
+      rigidBody.setPosition(world, body, [x + separationX, y, z + separationZ], true);
+      this.spherePos.set(...body.position);
+      this.container.position.set(this.spherePos.x, this.spherePos.y - 0.5, this.spherePos.z);
+      // Separate overlapping bodies without reading the correction as wheel speed or tire slip.
+      this.prevModelPos.x += separationX;
+      this.prevModelPos.z += separationZ;
+    }
+    if (deltaVx !== 0 || deltaVz !== 0) {
+      rigidBody.addLinearVelocity(world, body, [deltaVx, 0, deltaVz]);
+      if (body.shape.type === ShapeType.SPHERE) {
+        // Keep the sphere rolling with its new momentum so ground friction doesn't cancel the shove.
+        rigidBody.addAngularVelocity(world, body, [deltaVz / body.shape.radius, 0, -deltaVx / body.shape.radius]);
+      }
+      this.sphereVel.set(...body.motionProperties.linearVelocity);
+    }
+    // The rolling body has no steering heading. The normal steering response damps this yaw over time.
+    this.angularSpeed += yawImpulse;
   }
 
   spinOut(duration: number): boolean {

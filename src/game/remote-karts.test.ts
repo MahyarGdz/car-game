@@ -20,7 +20,11 @@ test('rival poses animate independently and removing or clearing disposes each m
   assert.ok(first.position.x > oldFirst.x);
   assert.ok(second.position.equals(oldSecond));
   assert.notEqual(first.rotation.y, 0);
+  assert.deepEqual(rivals.mapPositions(), [first, second, third].map((group, i) => ({
+    slot: ['guest', 'guest2', 'guest3'][i], x: group.position.x, z: group.position.z,
+  })));
   rivals.remove('guest2');
+  assert.deepEqual(rivals.mapPositions().map(({ slot }) => slot), ['guest', 'guest3']);
   rivals.remove('guest2');
   assert.deepEqual(scene.children, [first, third]);
   assert.deepEqual(disposed, [second]);

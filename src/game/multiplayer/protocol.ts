@@ -1,3 +1,4 @@
+import type { KartContactEffect } from './KartContacts.ts';
 import { KART_ROSTER, type KartId } from '../racing/KartRoster.ts';
 
 export const ROOM_CODE_PATTERN = /^[A-Za-z0-9_-]{12}$/;
@@ -28,6 +29,7 @@ export type RaceResult = { slot: PlayerSlot; place: (typeof RACE_PLACES)[number]
 export type RoomSnapshot = {
   code: string;
   course: CourseId;
+  round: number;
   phase: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: RoomPlayer[];
   departures: RoomIdentity[];
@@ -39,11 +41,12 @@ export type RoomSnapshot = {
 export type ClientMessage =
   | { type: 'create'; course: CourseId; kart: KartId; name?: string }
   | { type: 'join'; roomCode: string; kart: KartId; name?: string }
-  | { type: 'ready'; ready: boolean }
-  | { type: 'kart'; kart: KartId }
-  | { type: 'start' }
-  | { type: 'pose'; seq: number; pose: KartPose }
-  | { type: 'finish' }
+  | { type: 'ready'; ready: boolean; round?: number }
+  | { type: 'kart'; kart: KartId; round?: number }
+  | { type: 'start'; round?: number }
+  | { type: 'pose'; seq: number; pose: KartPose; round?: number }
+  | { type: 'finish'; round?: number }
+  | { type: 'rematch'; round: number }
   | { type: 'leave' }
   | { type: 'ping'; sentAt: number };
 
@@ -57,7 +60,8 @@ export type RoomErrorCode = (typeof ROOM_ERROR_CODES)[number];
 export type ServerMessage =
   | { type: 'joined'; slot: PlayerSlot; room: RoomSnapshot }
   | { type: 'room'; room: RoomSnapshot }
-  | { type: 'pose'; slot: PlayerSlot; seq: number; pose: KartPose }
+  | { type: 'pose'; slot: PlayerSlot; seq: number; pose: KartPose; round: number }
+  | { type: 'contact'; round: number; effect: KartContactEffect; impactSpeed: number }
   | { type: 'pong'; sentAt: number; serverNow: number }
   | { type: 'left' }
   | { type: 'closed'; reason: RoomCloseReason }
@@ -101,7 +105,9 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   const value = parseRecord(raw);
   if (!value) return null;
 
-  const { type, kart, course, roomCode, ready, seq, sentAt, name } = value;
+  const { type, kart, course, roomCode, ready, seq, sentAt, name, round } = value;
+  if (round !== undefined && !isRound(round)) return null;
+  const scope = round === undefined ? {} : { round };
   switch (type) {
     case 'create':
     case 'join': {
@@ -112,18 +118,21 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return typeof roomCode === 'string' && ROOM_CODE_PATTERN.test(roomCode) ? { type, roomCode, ...identity } : null;
     }
     case 'ready':
-      return typeof ready === 'boolean' ? { type, ready } : null;
+      return typeof ready === 'boolean' ? { type, ready, ...scope } : null;
     case 'kart':
-      return isKartId(kart) ? { type, kart } : null;
+      return isKartId(kart) ? { type, kart, ...scope } : null;
     case 'pose': {
       if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) return null;
       const pose = parsePose(value.pose);
-      return pose ? { type, seq, pose } : null;
+      return pose ? { type, seq, pose, ...scope } : null;
     }
     case 'ping':
       return within(sentAt, Number.MAX_SAFE_INTEGER) && sentAt >= 0 ? { type, sentAt } : null;
     case 'start':
     case 'finish':
+      return { type, ...scope };
+    case 'rematch':
+      return round === undefined ? null : { type, round };
     case 'leave':
       return { type };
     default:
@@ -139,6 +148,10 @@ function isTime(value: unknown): value is number {
   return within(value, Number.MAX_SAFE_INTEGER) && value >= 0;
 }
 
+function isRound(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
 function isRoomIdentity(value: unknown): value is RoomIdentity {
   return isRecord(value) && isSlot(value.slot) && isKartId(value.kart) &&
     (value.name === undefined || (typeof value.name === 'string' && value.name.length > 0 && normalizePlayerName(value.name) === value.name));
@@ -150,9 +163,10 @@ function isRoomPlayer(value: unknown): value is RoomPlayer {
 
 function isRoom(value: unknown): value is RoomSnapshot {
   if (!isRecord(value)) return false;
-  const { code, course, phase, players, departures, startAt, serverNow, results } = value;
+  const { code, course, round, phase, players, departures, startAt, serverNow, results } = value;
   return typeof code === 'string' && ROOM_CODE_PATTERN.test(code) &&
     (course === 'forest' || course === 'speedway') &&
+    isRound(round) &&
     (phase === 'lobby' || phase === 'countdown' || phase === 'racing' || phase === 'finished') &&
     Array.isArray(players) && players.length >= 1 && players.length <= MAX_PLAYERS &&
     players.every(isRoomPlayer) &&
@@ -164,19 +178,39 @@ function isRoom(value: unknown): value is RoomSnapshot {
     new Set(results.map(({ slot }) => slot)).size === results.length;
 }
 
+function parseRoom(value: unknown): RoomSnapshot | null {
+  // An older relay sends no round field and only supports the first race.
+  const snapshot = isRecord(value) && value.round === undefined ? { ...value, round: 1 } : value;
+  return isRoom(snapshot) ? snapshot : null;
+}
+
 export function parseServerMessage(raw: string): ServerMessage | null {
   const value = parseRecord(raw);
   if (!value) return null;
 
-  const { type, slot, room, seq, sentAt, serverNow, reason, code, message } = value;
+  const { type, slot, room, seq, sentAt, serverNow, reason, code, message, round } = value;
   switch (type) {
-    case 'joined':
-      return isSlot(slot) && isRoom(room) && room.players.some((player) => player.slot === slot) ? { type, slot, room } : null;
-    case 'room':
-      return isRoom(room) ? { type, room } : null;
+    case 'joined': {
+      const snapshot = parseRoom(room);
+      return isSlot(slot) && snapshot?.players.some((player) => player.slot === slot) ? { type, slot, room: snapshot } : null;
+    }
+    case 'room': {
+      const snapshot = parseRoom(room);
+      return snapshot ? { type, room: snapshot } : null;
+    }
     case 'pose': {
       const pose = parsePose(value.pose);
-      return isSlot(slot) && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 && pose ? { type, slot, seq, pose } : null;
+      const poseRound = round === undefined ? 1 : round;
+      return isSlot(slot) && isRound(poseRound) && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 && pose
+        ? { type, slot, seq, pose, round: poseRound } : null;
+    }
+    case 'contact': {
+      const { effect, impactSpeed } = value;
+      if (!isRound(round) || !within(impactSpeed, 300) || impactSpeed < 0 || !isRecord(effect)) return null;
+      const { deltaVx, deltaVz, yawImpulse, separationX, separationZ } = effect;
+      if (!within(deltaVx, 200) || !within(deltaVz, 200) || !within(yawImpulse, 20) ||
+        !within(separationX, 10) || !within(separationZ, 10)) return null;
+      return { type, round, impactSpeed, effect: { deltaVx, deltaVz, yawImpulse, separationX, separationZ } };
     }
     case 'pong':
       return isTime(sentAt) && isTime(serverNow) ? { type, sentAt, serverNow } : null;

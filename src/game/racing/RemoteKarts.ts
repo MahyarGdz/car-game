@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import type { KartPose, PlayerSlot } from '../multiplayer/protocol';
+import { SLOT_COLORS } from './GridColors';
 import { createKartModel } from './KartModel';
 import type { KartId } from './KartRoster';
 import { onlineGridPose } from './OnlineGrid';
 import { PoseTimeline } from './PoseTimeline';
 
 type RemoteKart = { group: THREE.Group; timeline: PoseTimeline; steer: number; wheels: THREE.Object3D[]; pivots: THREE.Group[] };
-const MARKER_COLORS: Record<PlayerSlot, number> = { host: 0x7cead4, guest: 0xffca69, guest2: 0xff8db0, guest3: 0x9eb7ff };
 
 /** Owns visual-only opponent models; physics remains local to each player. */
 export class RemoteKarts {
@@ -29,12 +29,16 @@ export class RemoteKarts {
       const pivot = new THREE.Group(); pivot.position.copy(wheel.position); wheel.parent.add(pivot);
       wheel.position.set(0, 0, 0); pivot.add(wheel); pivots.push(pivot);
     }
-    const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.23), new THREE.MeshBasicMaterial({ color: MARKER_COLORS[slot] }));
+    const marker = new THREE.Mesh(new THREE.OctahedronGeometry(0.23), new THREE.MeshBasicMaterial({ color: SLOT_COLORS[slot] }));
     marker.position.y = 2.15; group.add(marker);
     const grid = onlineGridPose(spawn, slot);
     group.position.set(grid[0], grid[1] - 0.5, grid[2]);
     group.rotation.y = spawn.angle; this.scene.add(group);
     this.rivals.set(slot, { group, timeline: new PoseTimeline(), steer: 0, wheels, pivots });
+  }
+
+  mapPositions() {
+    return Array.from(this.rivals, ([slot, { group }]) => ({ slot, x: group.position.x, z: group.position.z }));
   }
 
   setPose(slot: PlayerSlot, pose: KartPose, receivedAt = performance.now()): void {
