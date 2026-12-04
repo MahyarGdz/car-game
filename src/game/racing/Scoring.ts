@@ -1,9 +1,10 @@
 import { CELL_RAW, DEFAULT_TRACK_ID, GRID_SCALE, TRACK_CELLS, type TrackCell } from './Track';
+import { MAX_PLAYER_SPEED } from './Vehicle';
 
 type Point = { x: number; z: number };
 const CELL_POINTS = 20;
 const MAX_COMBO = 4;
-const MAX_TRAVEL_PER_SECOND = 45;
+const MAX_TRAVEL_PER_SECOND = MAX_PLAYER_SPEED * 1.1;
 const MIN_SPEED = 0.5;
 
 export class RaceScorer {

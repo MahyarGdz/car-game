@@ -337,10 +337,20 @@ if ( typeof registerProcessor !== 'undefined' ) {
 
 			super();
 			this.core = new EngineCore( sampleRate );
+			this.stopped = false;
+			this.port.onmessage = ( { data } ) => {
+
+				if ( data !== 'stop' ) return;
+				this.stopped = true;
+				this.port.close();
+
+			};
 
 		}
 
 		process( inputs, outputs, parameters ) {
+
+			if ( this.stopped ) return false;
 
 			const channels = outputs[ 0 ];
 			const first = channels[ 0 ];

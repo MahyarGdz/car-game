@@ -1,4 +1,4 @@
-import { MotionQuality, MotionType, box, rigidBody, sphere, type World } from 'crashcat';
+import { MotionQuality, MotionType, box, rigidBody, sphere, type ContactManifold, type RigidBody, type World } from 'crashcat';
 import * as THREE from 'three';
 import { CELL_RAW, GRID_SCALE, ORIENT_DEG, TRACK_CELLS, type TrackCell } from './Track';
 import { GROUND_Y, type TrackPath } from './TrackPath';
@@ -6,6 +6,20 @@ import { GROUND_Y, type TrackPath } from './TrackPath';
 type PhysicsWorld = World & { _OL_MOVING: number; _OL_STATIC: number };
 type Vector3Tuple = [number, number, number];
 type QuaternionTuple = [number, number, number, number];
+
+/** Pre-solve closing speed into a wall or another kart, in scene metres per second. */
+export function raceImpactSpeed(bodyA: RigidBody, bodyB: RigidBody, manifold: ContactManifold): number {
+  const [nx, ny, nz] = manifold.worldSpaceNormal;
+  if (Math.abs(ny) > 0.6) return 0;
+  // Crashcat 0.0.5 can swap the CCD callback bodies without flipping the normal.
+  const [ax, ay, az] = bodyA.position;
+  const [bx, by, bz] = bodyB.position;
+  const direction = nx * (bx - ax) + ny * (by - ay) + nz * (bz - az) < 0 ? -1 : 1;
+  const velocityA = bodyA.motionProperties.linearVelocity;
+  const velocityB = bodyB.motionProperties.linearVelocity;
+  const closingSpeed = (velocityA[0] - velocityB[0]) * nx + (velocityA[2] - velocityB[2]) * nz;
+  return Math.max(0, direction * closingSpeed);
+}
 
 /** Builds the same continuous curb walls as the imported Kenney circuit. */
 export function buildWallColliders(world: PhysicsWorld, customCells: TrackCell[] | null): void {
@@ -100,9 +114,8 @@ export function buildRampColliders(world: PhysicsWorld, path: TrackPath): void {
 export function createSphereBody(world: PhysicsWorld, position: Vector3Tuple) {
   return rigidBody.create(world, {
     shape: sphere.create({ radius: 0.5 }), motionType: MotionType.DYNAMIC, objectLayer: world._OL_MOVING, position,
-    mass: 1000, friction: 5, restitution: 0.1, linearDamping: 0.1, angularDamping: 4, gravityFactor: 1.5,
-    // The engine default (~47 rad/s) silently capped a 0.5 m sphere at ~23 m/s.
-    maxAngularVelocity: 400,
+    // The kart motor handles tire grip. The sphere handles impacts and ramp normals.
+    mass: 1000, friction: 0, restitution: 0, linearDamping: 0.015, angularDamping: 4, gravityFactor: 1.65,
     motionQuality: MotionQuality.LINEAR_CAST,
   });
 }
