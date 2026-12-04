@@ -22,7 +22,7 @@ export function coastHeight(x: number, z: number): number {
 
 type RoadPoint = [number, number, number];
 type RoadSection = { left: RoadPoint; right: RoadPoint };
-type CoastRoadSegment = { index: number; leftStart: RoadPoint; rightStart: RoadPoint; leftEnd: RoadPoint; rightEnd: RoadPoint };
+type CoastRoadSegment = { index: number; paintBand: number; leftStart: RoadPoint; rightStart: RoadPoint; leftEnd: RoadPoint; rightEnd: RoadPoint };
 
 function roadSection(x: number, z: number, dx: number, dz: number): RoadSection {
   const offsetX = dz * COAST_DECK_HALF_WIDTH;
@@ -44,7 +44,8 @@ export function forEachCoastRoadSegment(visit: (segment: CoastRoadSegment) => vo
     const endZ = (exit.z - center.z) / half;
     const arcX = entry.x + exit.x - center.x;
     const arcZ = entry.z + exit.z - center.z;
-    const segments = node.corner ? 16 : 4;
+    // Short, shared road faces keep the rolling chassis in contact as a grade changes.
+    const segments = 16;
 
     let start = roadSection(entry.x, entry.z, startX, startZ);
     for (let section = 1; section <= segments; section += 1) {
@@ -64,7 +65,8 @@ export function forEachCoastRoadSegment(visit: (segment: CoastRoadSegment) => vo
       } else {
         end = roadSection(MathUtils.lerp(entry.x, exit.x, progress), MathUtils.lerp(entry.z, exit.z, progress), startX, startZ);
       }
-      visit({ index, leftStart: start.left, rightStart: start.right, leftEnd: end.left, rightEnd: end.right });
+      const paintBand = node.corner ? section - 1 : Math.floor((section - 1) / 4);
+      visit({ index, paintBand, leftStart: start.left, rightStart: start.right, leftEnd: end.left, rightEnd: end.right });
       start = end;
     }
   }

@@ -84,3 +84,16 @@ test('nearby rivals track observed movement with less delay and transition witho
   assert.ok(leaving >= nearPosition && leaving - nearPosition <= 1);
   assert.ok(approaching - farPosition <= 1.01);
 });
+
+test('timeline exposes only accepted packet times and reports actual discontinuities', () => {
+  const timeline = new PoseTimeline();
+  assert.equal(timeline.push(pose(100, 0), 200), true);
+  assert.equal(timeline.lastReceivedAt, 200);
+  assert.equal(timeline.revision, 0);
+  assert.equal(timeline.push(pose(90, 50), 250), false);
+  assert.equal(timeline.lastReceivedAt, 200);
+  assert.equal(timeline.revision, 0);
+  assert.equal(timeline.push(pose(150, 100), 250), true);
+  assert.equal(timeline.revision, 1);
+  assert.equal(timeline.lastReceivedAt, 250);
+});

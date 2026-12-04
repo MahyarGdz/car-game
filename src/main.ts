@@ -16,6 +16,7 @@ import {
 } from 'crashcat';
 import { GameAudio } from './game/racing/Audio';
 import { assetPath } from './game/racing/assetPath';
+import { chaseHeading } from './game/racing/ChaseCamera';
 import { DriftMarks } from './game/racing/DriftMarks';
 import { createKartModel } from './game/racing/KartModel';
 import { DEFAULT_KART_ID, KART_ROSTER, type KartId } from './game/racing/KartRoster';
@@ -27,7 +28,7 @@ import { COAST_CELLS, COAST_TRACK_ID, buildCoastColliders, coastHeight } from '.
 import { buildCoastScenery } from './game/racing/CoastScenery';
 import { buildRoadSigns } from './game/racing/RoadSigns';
 import { MiniMap } from './game/racing/MiniMap';
-import { RemoteKarts } from './game/racing/RemoteKarts';
+import { REMOTE_STEER_RANGE, RemoteKarts } from './game/racing/RemoteKarts';
 import { SmokeTrails } from './game/racing/Particles';
 import { buildWallColliders, createSphereBody, raceImpactSpeed } from './game/racing/Physics';
 import { buildTrack, computeSpawnPosition, computeTrackBounds, decodeCells, FOREST_COURSE_SCALE, FOREST_ROAD_PROFILE, FOREST_TRACK_ID, ROAD_Y, TRACK_CELLS, SPEEDWAY_CELLS, SPEEDWAY_TRACK_ID, type TrackCell } from './game/racing/Track';
@@ -94,12 +95,11 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const speedway = !encodedMap && params.get('course') === 'speedway';
   const coast = !encodedMap && params.get('course') === 'coast';
   const course = coast ? 'coast' : speedway ? 'speedway' : 'forest';
-  const fastCourse = coast || speedway;
   const courseTitle = coast ? 'Coastal Pass' : speedway ? 'Pine Speedway' : 'Pine Circuit';
   const courseKicker = coast ? 'COASTAL TIME TRIAL' : speedway ? 'SPEEDWAY TIME TRIAL' : 'FOREST TIME TRIAL';
   app.innerHTML = `
     <main class="game-shell">
-      <div id="scene" role="img" tabindex="-1" aria-label="Chase camera following a racing kart through the woodland circuit"></div>
+      <div id="scene" role="img" tabindex="-1" aria-label="Chase camera following your kart on ${courseTitle}"></div>
       <div class="impact-cue" aria-hidden="true"></div>
       <button id="sound-toggle" type="button" class="sound-toggle garage-action" aria-label="Mute game audio" aria-pressed="false">Sound on</button>
       <header class="hud">
@@ -510,6 +510,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     let impactSpeed = 0;
     let pendingKartImpactSpeed = 0;
     let garageCamera = true;
+    let cameraYaw = spawn.angle;
+    const up = new THREE.Vector3(0, 1, 0);
     const previousPosition = vehicleGroup.position.clone();
     const previousHeading = vehicleGroup.quaternion.clone();
     const simulatedPosition = new THREE.Vector3();
@@ -595,6 +597,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
       vehicle.offRoad = false;
       previousPosition.copy(vehicleGroup.position);
       previousHeading.copy(vehicleGroup.quaternion);
+      garageCamera = true;
       cameraAnchor.copy(vehicleGroup.position);
       camera.position.copy(garageCameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
       cameraLook.copy(garageLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
@@ -693,7 +696,12 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
         if (online && now - lastPoseSent >= 1000 / 20) {
           lastPoseSent = now;
           vehicleGroup.getWorldDirection(networkHeading);
-          lobby.sendPose({ x: vehicleGroup.position.x, y: vehicleGroup.position.y, z: vehicleGroup.position.z, yaw: Math.atan2(networkHeading.x, networkHeading.z), steer: controls.x, sampleTime: now });
+          lobby.sendPose({
+            x: vehicleGroup.position.x, y: vehicleGroup.position.y, z: vehicleGroup.position.z,
+            yaw: Math.atan2(networkHeading.x, networkHeading.z),
+            steer: THREE.MathUtils.clamp(-vehicle.steeringAngle / REMOTE_STEER_RANGE, -1, 1),
+            sampleTime: now,
+          });
         }
         const strength = THREE.MathUtils.clamp((impactSpeed - IMPACT_MIN_SPEED) / (IMPACT_FULL_SPEED - IMPACT_MIN_SPEED), 0, 1);
         if (strength > 0) audio.playImpact(strength);
@@ -739,21 +747,27 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
         miniMap.draw({ x: vehicleGroup.position.x, z: vehicleGroup.position.z, yaw: Math.atan2(networkHeading.x, networkHeading.z) }, mapSlot, rivals.mapPositions());
       }
       aimSun(vehicleGroup.position.x, vehicleGroup.position.z, vehicleGroup.position.y);
-      cameraGoal.copy(inGarage ? garageCameraOffset : cameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
-      cameraLookGoal.copy(inGarage ? garageLookOffset : cameraLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
-      // Follow the heading, not impact velocity or suspension roll; reset without a fly-through.
-      if (garageCamera !== inGarage || camera.position.distanceToSquared(cameraGoal) > 144) {
+      cameraTravel.subVectors(vehicleGroup.position, cameraAnchor);
+      const resetView = garageCamera !== inGarage || cameraTravel.lengthSq() > 144;
+      if (inGarage) {
+        cameraGoal.copy(garageCameraOffset).applyQuaternion(vehicleGroup.quaternion);
+        cameraLookGoal.copy(garageLookOffset).applyQuaternion(vehicleGroup.quaternion);
+      } else {
+        vehicleGroup.getWorldDirection(networkHeading);
+        const nose = Math.atan2(networkHeading.x, networkHeading.z);
+        cameraYaw = resetView ? nose : chaseHeading(cameraYaw, nose, vehicle.sphereVel.x, vehicle.sphereVel.z, delta, reducedMotion.matches);
+        cameraGoal.copy(cameraOffset).applyAxisAngle(up, cameraYaw);
+        cameraLookGoal.copy(cameraLookOffset).applyAxisAngle(up, cameraYaw);
+      }
+      cameraGoal.add(vehicleGroup.position);
+      cameraLookGoal.add(vehicleGroup.position);
+      if (resetView) {
         camera.position.copy(cameraGoal);
         cameraLook.copy(cameraLookGoal);
         garageCamera = inGarage;
-      }
-      else {
-        if (fastCourse) {
-          // Carry the camera with the kart at high speed, while smoothing its turn.
-          cameraTravel.subVectors(vehicleGroup.position, cameraAnchor);
-          camera.position.add(cameraTravel);
-          cameraLook.add(cameraTravel);
-        }
+      } else {
+        camera.position.add(cameraTravel);
+        cameraLook.add(cameraTravel);
         camera.position.lerp(cameraGoal, 1 - Math.exp(-delta * 12));
         cameraLook.lerp(cameraLookGoal, 1 - Math.exp(-delta * 18));
       }

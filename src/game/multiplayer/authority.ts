@@ -341,7 +341,7 @@ export function createRoomAuthority({
         if (message.seq <= player.lastPoseSequence) return;
         player.lastPoseSequence = message.seq;
         if (room.phase === 'racing' && message.round !== undefined && !hasFinished(room, player.slot)) {
-          for (const hit of room.contacts.update(player.slot, message.pose, time)) {
+          for (const hit of room.contacts.update(player.slot, message.pose, time, player.kart)) {
             for (const { slot, ...effect } of [hit.a, hit.b]) {
               const recipient = room.players.find((driver) => driver.slot === slot);
               if (round === room.round && recipient?.peer.member?.room === room) {

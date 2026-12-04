@@ -164,15 +164,13 @@ function buildRoad(group: THREE.Group): void {
     target.push(...a, ...c, ...b, ...b, ...c, ...d);
   };
   const edge = (1 - ROAD_HALF_WIDTH / COAST_DECK_HALF_WIDTH) / 2;
-  let segment = 0;
-  forEachCoastRoadSegment(({ leftStart: ls, rightStart: rs, leftEnd: le, rightEnd: re, index }) => {
+  forEachCoastRoadSegment(({ leftStart: ls, rightStart: rs, leftEnd: le, rightEnd: re, index, paintBand }) => {
     strip(base, ls, rs, le, re, 0, 1, 0.005);
     strip(asphalt, ls, rs, le, re, edge, 1 - edge, 0.015);
-    const curb = (index + segment) % 2 ? curbsRed : curbsWhite;
+    const curb = (index + paintBand) % 2 ? curbsRed : curbsWhite;
     strip(curb, ls, rs, le, re, edge * 0.15, edge * 0.8, 0.025);
     strip(curb, ls, rs, le, re, 1 - edge * 0.8, 1 - edge * 0.15, 0.025);
-    if (segment % 2 === 0 && COAST_CELLS[index][2] !== 'track-corner') strip(lines, ls, rs, le, re, 0.496, 0.504, 0.026);
-    segment++;
+    if (paintBand % 2 === 0 && COAST_CELLS[index][2] !== 'track-corner') strip(lines, ls, rs, le, re, 0.496, 0.504, 0.026);
   });
   const surface = (name: string, values: number[], color: number) => {
     const geometry = new THREE.BufferGeometry(); geometry.setAttribute('position', new THREE.Float32BufferAttribute(values, 3)); geometry.computeVertexNormals();

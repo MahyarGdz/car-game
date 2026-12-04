@@ -6,6 +6,7 @@ import {
 import { automaticGear, engineRpm, RPM_IDLE, type Gear } from './Transmission';
 import { GROUND_Y } from './TrackPath';
 import { DEFAULT_KART_ID, type KartId } from './KartRoster';
+import { VehicleSuspension } from './VehicleSuspension';
 
 /** Pace is expressed in drive units; the rigid body travels in metres per second. */
 export const BASE_TOP_SPEED = 2.12;
@@ -34,7 +35,14 @@ const TIRE_RADIUS = 0.355;
 const WHEEL_SPEED_PER_DRIVE_UNIT = ROAD_SPEED_PER_DRIVE_UNIT;
 const REVERSE_ENTRY_SPEED = 0.55;
 const BRAKE_DECELERATION = 14;
-const MAX_LATERAL_ACCELERATION = 18;
+const FRONT_AXLE_DISTANCE = 1.05;
+const REAR_AXLE_DISTANCE = 0.93;
+const WHEELBASE = FRONT_AXLE_DISTANCE + REAR_AXLE_DISTANCE;
+const YAW_INERTIA_PER_MASS = 1.02;
+const STATIC_FRONT_LOAD = 0.48;
+const MAX_LOAD_SHIFT = 0.14;
+const BODY_CENTER_HEIGHT = 0.22;
+const MAX_TIRE_LATERAL_ACCELERATION = 20;
 const CONTACT_BLEND_TIME = 0.08;
 const CONTACT_CORRECTION_TIME = 0.1;
 const MAX_CONTACT_CORRECTION = 0.18;
@@ -68,7 +76,6 @@ const lerpAngle = (from: number, to: number, amount: number): number => {
 export class Vehicle {
   linearSpeed = 0;
   angularSpeed = 0;
-  acceleration = 0;
   spherePos = new THREE.Vector3(3.5, 0.5, 5);
   sphereVel = new THREE.Vector3();
   modelVelocity = new THREE.Vector3();
@@ -102,6 +109,10 @@ export class Vehicle {
   nitroActive = false;
   get nitroThrust(): number { return this.nitroPressure; }
   get boostIntensity(): number { return this.driveBonus / this.boostLimit; }
+  /** Steered wheel heading in radians, positive toward the vehicle's local +x. */
+  get steeringAngle(): number { return this.wheelAngle; }
+  /** Normalized shift in tire load, positive under braking. */
+  get longitudinalLoad(): number { return this.loadShift / MAX_LOAD_SHIFT; }
   drifting = false;
   driftDir = 0;
   driftCharge = 0;
@@ -120,6 +131,10 @@ export class Vehicle {
   private driftBlend = 0;
   private brakePressure = 0;
   private surfaceGrip = 1;
+  private wheelAngle = 0;
+  private loadShift = 0;
+  private readonly previousPlanarVelocity = new THREE.Vector2();
+  private hasVelocitySample = false;
   private readonly contactVelocity = new THREE.Vector2();
   private readonly contactCorrection = new THREE.Vector2();
   private contactYaw = 0;
@@ -133,6 +148,8 @@ export class Vehicle {
   private sparks: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>[] = [];
   private shield: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> | null = null;
   private pulse = 0;
+  private readonly suspension = new VehicleSuspension();
+  private bodyRestHeight = 0.3;
 
   constructor(spawn: [number, number, number] = [3.5, 0.5, 5], spawnAngle = 0) {
     this.respawnPoint = { position: [...spawn], heading: spawnAngle };
@@ -195,6 +212,8 @@ export class Vehicle {
       }
       if (child instanceof THREE.Mesh) { child.castShadow = true; child.receiveShadow = true; }
     });
+    this.bodyRestHeight = this.bodyNode ? (this.bodyNode as THREE.Object3D).position.y : 0.3;
+    this.suspension.reset();
     this.wheelRadiusWorld = TIRE_RADIUS * vehicleModel.scale.y;
     for (const wheel of [this.wheelFL, this.wheelFR] as Array<THREE.Object3D | null>) {
       if (!wheel?.parent) continue;
@@ -380,27 +399,36 @@ export class Vehicle {
     this.driftBlend = THREE.MathUtils.damp(this.driftBlend, this.drifting ? 1 : 0, this.drifting ? 13 : 11, delta);
     this.brakePressure = THREE.MathUtils.damp(this.brakePressure, braking ? Math.min(-this.inputZ, 1) : 0, 20, delta);
     this.surfaceGrip = THREE.MathUtils.damp(this.surfaceGrip, this.offRoad ? 0.6 : 1, 14, delta);
+    this.sampleAxleLoad(delta, body !== null && !this.airborne);
+    this.updateSteering(delta, roadSpeed, planarSpeed);
     if (stunned || this.inputZ < 0) this.cancelBoost();
     else this.updateNitro(delta, input.nitro === true, roadSpeed);
-    this.updateHeading(delta, roadSpeed, planarSpeed);
     this.updateMotor(delta, stunned, braking);
 
     if (body && world) {
+      if (!this.airborne && !stunned) this.applyAxleForces(world, body, delta, roadSpeed, planarSpeed);
+      else {
+        this.angularSpeed = THREE.MathUtils.damp(this.angularSpeed, 0, this.airborne ? 1.5 : 6, delta);
+      }
+    } else {
+      this.angularSpeed = THREE.MathUtils.damp(this.angularSpeed, roadSpeed * Math.tan(this.wheelAngle) / WHEELBASE, 6, delta);
+    }
+    this.container.rotateY(this.angularSpeed * delta);
+    this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
+
+    if (body && world) {
       // Drive the sphere through torque so surface contact and momentum determine its actual travel.
-      this.right.set(1, 0, 0).applyQuaternion(this.container.quaternion).setY(0).normalize();
-      if (!this.airborne && !stunned) this.applyTireGrip(world, body, delta);
+      this.right.set(this.forward.z, 0, -this.forward.x);
       if (this.coursePace === 'coast') this.limitCoastSpeed(world, body, delta);
       const angular = body.motionProperties.angularVelocity;
       const drive = (this.linearSpeed - this.boostDrag(roadSpeed)) * 100 * delta;
       rigidBody.setAngularVelocity(world, body, [angular[0] + this.right.x * drive, angular[1], angular[2] + this.right.z * drive]);
       if (this.spherePos.y < -10) { this.reset(); return; }
     }
-    const suspensionSpeed = this.linearSpeed / this.paceMultiplier;
-    this.acceleration = THREE.MathUtils.lerp(this.acceleration, suspensionSpeed + 0.25 * suspensionSpeed * Math.abs(suspensionSpeed), delta);
     this.spinTime = Math.max(0, this.spinTime - delta);
     this.container.position.set(this.spherePos.x, this.spherePos.y - 0.5, this.spherePos.z);
     this.modelVelocity.subVectors(this.container.position, this.prevModelPos).divideScalar(Math.max(delta, 0.001)); this.prevModelPos.copy(this.container.position);
-    this.updateVisuals(delta, suspensionSpeed);
+    this.updateVisuals(delta);
     this.updateTransmission(delta, this.driveBonus > 0);
   }
 
@@ -446,24 +474,74 @@ export class Vehicle {
     this.sphereVel.set(...body.motionProperties.linearVelocity);
   }
 
-  private applyTireGrip(world: PhysicsWorld, body: RigidBody, delta: number): void {
-    const roadSpeed = this.sphereVel.dot(this.forward);
-    const lateralSpeed = this.sphereVel.dot(this.right);
-    const brakePressure = this.brakePressure;
+  private sampleAxleLoad(delta: number, grounded: boolean): void {
+    const longitudinal = this.hasVelocitySample && grounded
+      ? ((this.sphereVel.x - this.previousPlanarVelocity.x) * this.forward.x
+        + (this.sphereVel.z - this.previousPlanarVelocity.y) * this.forward.z) / Math.max(delta, 0.001)
+      : 0;
+    const transfer = -longitudinal * BODY_CENTER_HEIGHT / (WHEELBASE * 9.81);
+    this.loadShift = THREE.MathUtils.damp(this.loadShift, THREE.MathUtils.clamp(transfer, -MAX_LOAD_SHIFT, MAX_LOAD_SHIFT), 9, delta);
+    this.previousPlanarVelocity.set(this.sphereVel.x, this.sphereVel.z);
+    this.hasVelocitySample = grounded;
+  }
+
+  private updateSteering(delta: number, roadSpeed: number, planarSpeed: number): void {
+    const corneringAcceleration = 28 + 29 * this.driftBlend;
+    const baseLimit = Math.min(0.58, Math.atan(WHEELBASE * corneringAcceleration / Math.max(4, planarSpeed ** 2)));
+    const lateralSpeed = this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x;
+    const slideAngle = Math.atan2(lateralSpeed, Math.max(3, Math.abs(roadSpeed)));
+    const counterWeight = this.inputX * slideAngle < 0 ? this.driftBlend : 0;
+    const counterLimit = Math.min(0.68, Math.max(baseLimit, Math.abs(slideAngle) + 0.21));
+    const limit = THREE.MathUtils.lerp(baseLimit, counterLimit, counterWeight);
+    const driftSteer = this.inputX + (this.driftDir - this.inputX) * this.driftBlend * (1 - counterWeight) * 0.13;
+    const heading = -driftSteer * limit * KART_TUNING[this.kartId].steering;
+    const response = Math.abs(this.inputX) > 0.01 ? 15 + 8 * counterWeight : 10;
+    this.wheelAngle = THREE.MathUtils.damp(this.wheelAngle, heading, response, delta);
+  }
+
+  private applyAxleForces(world: PhysicsWorld, body: RigidBody, delta: number, roadSpeed: number, planarSpeed: number): void {
+    const { x, z } = this.forward;
+    const lateralSpeed = this.sphereVel.x * z - this.sphereVel.z * x;
+    const speed = Math.max(3, Math.abs(roadSpeed));
+    const direction = Math.abs(roadSpeed) > REVERSE_ENTRY_SPEED ? Math.sign(roadSpeed) : Math.sign(this.inputZ) || 1;
+    const tireMotion = THREE.MathUtils.smoothstep(planarSpeed, 0.12, 2.6);
+    const frontLoad = STATIC_FRONT_LOAD + this.loadShift;
+    const rearLoad = 1 - frontLoad;
     const highSpeedBrake = this.speedway ? THREE.MathUtils.smoothstep(roadSpeed, 18, 60) * 10
       : this.coursePace === 'coast' ? THREE.MathUtils.smoothstep(roadSpeed, 13, 35) * 7 : 0;
-    const brakeForce = (BRAKE_DECELERATION + highSpeedBrake) * this.surfaceGrip * THREE.MathUtils.lerp(1, 0.65, this.driftBlend);
-    const forwardChange = -Math.min(Math.max(0, roadSpeed), brakePressure * brakeForce * delta);
+    const brakeCapacity = (BRAKE_DECELERATION + highSpeedBrake) * this.surfaceGrip;
+    const demand = Math.min(Math.max(0, roadSpeed) / Math.max(delta, 0.001), this.brakePressure * brakeCapacity * (1 - 0.35 * this.driftBlend));
+    const brakeBias = THREE.MathUtils.lerp(frontLoad, 0.63 + this.loadShift * 0.65, 0.65);
+    const frontBrake = Math.min(demand * brakeBias, brakeCapacity * frontLoad * 1.24);
+    const rearBrake = Math.min(demand - frontBrake, brakeCapacity * rearLoad);
+    const frontBrakeUse = Math.min(0.95, 0.7 * frontBrake / (frontLoad * brakeCapacity));
+    const rearBrakeUse = Math.min(0.95, 0.7 * rearBrake / (rearLoad * brakeCapacity));
 
-    // Braking uses part of the tires' grip, leaving less to redirect the kart laterally.
-    const brakeLoad = brakePressure * 0.72;
-    const lateralReserve = Math.sqrt(1 - brakeLoad ** 2);
-    const driftGrip = THREE.MathUtils.lerp(1, 0.28, this.driftBlend);
-    const lateralLimit = MAX_LATERAL_ACCELERATION * this.surfaceGrip * driftGrip * lateralReserve * delta;
-    const lateralRate = THREE.MathUtils.lerp(5.3, 1.65, this.driftBlend);
-    const lateralChange = THREE.MathUtils.clamp(-lateralSpeed * (1 - Math.exp(-lateralRate * delta)), -lateralLimit, lateralLimit);
-    this.addRollingVelocity(world, body, this.forward.x * forwardChange + this.right.x * lateralChange,
-      this.forward.z * forwardChange + this.right.z * lateralChange);
+    // The rear loses grip progressively on power, with a larger effect during intentional drifts.
+    const throttle = Math.max(0, Math.min(1, this.inputZ));
+    const rearDriveUse = throttle * (0.23 + 0.47 * this.driftBlend + 0.10 * this.nitroPressure);
+    const frontCapacity = Math.sqrt(1 - frontBrakeUse ** 2);
+    const rearCapacity = Math.sqrt(Math.max(0.12, 1 - rearBrakeUse ** 2 - rearDriveUse ** 2));
+    const slideAngle = Math.abs(Math.atan2(lateralSpeed, speed));
+    const antiSpin = THREE.MathUtils.smoothstep(slideAngle, 0.6, 1.04);
+    const counterSteer = THREE.MathUtils.smoothstep(this.wheelAngle * Math.sign(lateralSpeed), 0, 0.35);
+    const rearGrip = 1 - 0.76 * this.driftBlend * (1 - 0.8 * antiSpin) * (1 - 0.72 * counterSteer);
+    const tireLimit = MAX_TIRE_LATERAL_ACCELERATION * this.surfaceGrip * tireMotion;
+
+    const frontSlip = Math.atan2(lateralSpeed + this.angularSpeed * FRONT_AXLE_DISTANCE, speed) - this.wheelAngle * direction;
+    const rearSlip = Math.atan2(lateralSpeed - this.angularSpeed * REAR_AXLE_DISTANCE, speed);
+    const frontTireForce = -Math.tanh(frontSlip * 8.2) * tireLimit * frontLoad * frontCapacity;
+    const rearSideForce = -Math.tanh(rearSlip * 9.8) * tireLimit * rearLoad * rearCapacity * rearGrip;
+    const sinSteer = Math.sin(this.wheelAngle);
+    const cosSteer = Math.cos(this.wheelAngle);
+    const frontSideForce = frontTireForce * cosSteer - frontBrake * sinSteer;
+    const forwardForce = -frontTireForce * sinSteer - frontBrake * cosSteer - rearBrake;
+    const lateralForce = frontSideForce + rearSideForce;
+
+    // Axle lever arms generate yaw. The bounded tire forces add to existing momentum and impact yaw.
+    const yawAcceleration = (frontSideForce * FRONT_AXLE_DISTANCE - rearSideForce * REAR_AXLE_DISTANCE) / YAW_INERTIA_PER_MASS;
+    this.angularSpeed = (this.angularSpeed + yawAcceleration * delta) * Math.exp(-(0.85 + 7 * (1 - tireMotion)) * delta);
+    this.addRollingVelocity(world, body, (x * forwardForce + z * lateralForce) * delta, (z * forwardForce - x * lateralForce) * delta);
   }
 
   private limitCoastSpeed(world: PhysicsWorld, body: RigidBody, delta: number): void {
@@ -475,32 +553,6 @@ export class Vehicle {
     const deceleration = Math.min(20, (speed - limit) * 4);
     const drag = Math.min(1, deceleration * delta / speed);
     this.addRollingVelocity(world, body, -this.sphereVel.x * drag, -this.sphereVel.z * drag);
-  }
-
-  private updateHeading(delta: number, roadSpeed: number, planarSpeed: number): void {
-    const direction = Math.abs(roadSpeed) > REVERSE_ENTRY_SPEED ? Math.sign(roadSpeed) : Math.sign(this.inputZ) || Math.sign(this.linearSpeed) || 1;
-    const tune = KART_TUNING[this.kartId];
-    const movingGrip = THREE.MathUtils.smoothstep(planarSpeed, 0.15, 8);
-    const highSpeedSteer = this.speedway
-      ? 1 - 0.8 * THREE.MathUtils.smoothstep(planarSpeed, 15, 62)
-      : this.coursePace === 'coast' ? 1 - 0.63 * THREE.MathUtils.smoothstep(planarSpeed, 9, 38)
-        : 1 - 0.34 * THREE.MathUtils.smoothstep(planarSpeed, 10, 26);
-    const steer = this.inputX + (this.driftDir - this.inputX) * this.driftBlend * 0.17;
-    let targetYaw = -steer * movingGrip * highSpeedSteer * 3.5 * tune.steering * direction;
-    if (this.driftBlend > 0.002 && roadSpeed > 0 && !this.airborne) {
-      targetYaw *= 1 + this.driftBlend * 0.18;
-      const lateral = this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x;
-      const slipAngle = Math.atan2(lateral, roadSpeed);
-      // Reduce additional rotation into the slide while leaving countersteer available.
-      if (targetYaw * slipAngle < 0) targetYaw *= 1 - this.driftBlend * THREE.MathUtils.smoothstep(Math.abs(slipAngle), 0.35, 0.9);
-      if (!this.drifting && this.spinTime === 0) {
-        const recovery = (1 - Math.abs(this.inputX)) * this.driftBlend;
-        targetYaw += recovery * THREE.MathUtils.clamp(slipAngle * 1.7, -0.8, 0.8);
-      }
-    }
-    this.angularSpeed = THREE.MathUtils.damp(this.angularSpeed, targetYaw, 4, delta);
-    this.container.rotateY(this.angularSpeed * delta);
-    this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
   }
 
   private updateMotor(delta: number, stunned: boolean, braking: boolean): void {
@@ -557,8 +609,9 @@ export class Vehicle {
     }
     if (held && planarSpeed >= DRIFT_EXIT_SPEED && roadSpeed > -REVERSE_ENTRY_SPEED && this.spinTime === 0 && !this.offRoad) {
       if (!this.airborne && Math.abs(steer) >= 0.18) {
-        const slip = Math.abs(this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x);
-        this.driftCharge = Math.min(DRIFT_TIERS[2], this.driftCharge + delta * THREE.MathUtils.clamp(slip / 2.6, 0, 1.25));
+        const lateralSpeed = this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x;
+        const rearSlipSpeed = Math.abs(lateralSpeed - this.angularSpeed * REAR_AXLE_DISTANCE);
+        this.driftCharge = Math.min(DRIFT_TIERS[2], this.driftCharge + delta * THREE.MathUtils.clamp(rearSlipSpeed / 2.15, 0, 1.25));
         const nextTier = DRIFT_TIERS[this.driftTier];
         if (nextTier !== undefined && this.driftCharge >= nextTier) this.driftTier += 1;
       }
@@ -578,7 +631,7 @@ export class Vehicle {
       rigidBody.setPosition(this.physicsWorld, this.rigidBody, position, false);
       rigidBody.setLinearVelocity(this.physicsWorld, this.rigidBody, [0, 0, 0]); rigidBody.setAngularVelocity(this.physicsWorld, this.rigidBody, [0, 0, 0]);
     }
-    this.spherePos.set(...position); this.sphereVel.set(0, 0, 0); this.linearSpeed = 0; this.angularSpeed = 0; this.acceleration = 0;
+    this.spherePos.set(...position); this.sphereVel.set(0, 0, 0); this.linearSpeed = 0; this.angularSpeed = 0;
     this.container.rotation.set(0, heading, 0); this.visual.rotation.set(0, 0, 0);
     this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
     this.container.position.set(position[0], position[1] - 0.5, position[2]);
@@ -587,7 +640,9 @@ export class Vehicle {
     if (this.bodyNode) {
       this.bodyNode.rotation.x = 0;
       this.bodyNode.rotation.z = 0;
+      this.bodyNode.position.y = this.bodyRestHeight;
     }
+    this.suspension.reset();
     this.wheels.forEach((wheel) => { wheel.rotation.x = 0; });
     this.steeringPivots.forEach((pivot) => { pivot.rotation.y = 0; });
     this.gear = 1; this.rpm = RPM_IDLE; this.engineLoad = 0; this.shiftCooldown = 0;
@@ -596,27 +651,29 @@ export class Vehicle {
     this.driftBlend = 0; this.driftIntensity = 0; this.brakePressure = 0; this.surfaceGrip = 1;
     this.contactVelocity.set(0, 0); this.contactCorrection.set(0, 0);
     this.contactYaw = this.contactTime = this.correctionTime = 0;
+    this.wheelAngle = this.loadShift = 0;
+    this.hasVelocitySample = false;
     this.spinTime = 0; this.airborne = false; this.airTime = 0;
   }
 
   reset(): void { this.respawnAt(this.respawnPoint.position, this.respawnPoint.heading); }
 
-  private updateVisuals(delta: number, suspensionSpeed: number): void {
+  private updateVisuals(delta: number): void {
+    const velocity = this.rigidBody ? this.sphereVel : this.modelVelocity;
+    const suspension = this.suspension.update(delta, velocity.x, velocity.z, this.forward.x, this.forward.z, this.airborne);
     if (this.bodyNode) {
-      const pitch = THREE.MathUtils.clamp((this.acceleration - suspensionSpeed) / 6, -0.3, 0.3);
-      const roll = THREE.MathUtils.clamp(-(this.inputX / 5) * suspensionSpeed, -0.33, 0.33);
-      this.bodyNode.rotation.x = lerpAngle(this.bodyNode.rotation.x, pitch, delta * 10);
-      this.bodyNode.rotation.z = lerpAngle(this.bodyNode.rotation.z, roll, delta * 5);
-      this.bodyNode.position.y = THREE.MathUtils.lerp(this.bodyNode.position.y, 0.3, delta * 5);
+      this.bodyNode.rotation.x = suspension.pitch;
+      this.bodyNode.rotation.z = suspension.roll;
+      this.bodyNode.position.y = this.bodyRestHeight + suspension.heave;
     }
     if (this.spinTime > 0) this.visual.rotation.y += delta * 13;
-    else this.visual.rotation.y = lerpAngle(this.visual.rotation.y, -this.driftDir * 0.34 * this.driftBlend, delta * 8);
+    else this.visual.rotation.y = lerpAngle(this.visual.rotation.y, 0, delta * 8);
     const horizontal = Math.max(Math.hypot(this.sphereVel.x, this.sphereVel.z), 1);
     const airPitch = this.airborne ? THREE.MathUtils.clamp(-Math.atan2(this.sphereVel.y, horizontal) * 0.6, -0.4, 0.4) : 0;
     this.visual.rotation.x = lerpAngle(this.visual.rotation.x, airPitch, delta * 6);
     const spin = this.modelVelocity.dot(this.forward) * delta / this.wheelRadiusWorld;
     this.wheels.forEach((wheel) => { wheel.rotation.x = (wheel.rotation.x + spin) % (Math.PI * 2); });
-    this.steeringPivots.forEach((pivot) => { pivot.rotation.y = lerpAngle(pivot.rotation.y, -this.inputX / 1.5, delta * 10); });
+    this.steeringPivots.forEach((pivot) => { pivot.rotation.y = this.steeringAngle; });
     const speed = this.modelVelocity.length();
     const sidewaysSpeed = Math.abs(this.modelVelocity.x * this.forward.z - this.modelVelocity.z * this.forward.x);
     this.driftIntensity = !this.airborne && speed > 2 ? Math.min(2, sidewaysSpeed / speed * THREE.MathUtils.lerp(2, 3.4, this.driftBlend)) : 0;

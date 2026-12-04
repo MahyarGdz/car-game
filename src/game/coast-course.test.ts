@@ -33,7 +33,9 @@ function coastalKart(z: number, heading = 0) {
     body, world, kart,
     drive(input: DriveInput) {
       updateWorld(world, undefined, step);
+      const [vx, , vz] = body.motionProperties.linearVelocity;
       kart.update(step, input);
+      return Math.hypot(vx, vz);
     },
   };
 }
@@ -121,12 +123,13 @@ test('the fastest Coastal kart stays below 160 km/h on a downhill with stacked b
   let speed = 40;
   let peak = speed;
   for (let frame = 0; frame < 160; frame += 1) {
-    drive({ ...throttle, nitro: true });
+    const speedBeforeControls = drive({ ...throttle, nitro: true });
     const nextSpeed = Math.hypot(kart.sphereVel.x, kart.sphereVel.z);
-    assert.ok(Math.abs(nextSpeed - speed) < 0.95, 'The coast governor does not snap velocity between steps');
+    assert.ok(Math.abs(nextSpeed - speedBeforeControls) < 0.4, 'The governor eases momentum after the contact solver');
+    assert.ok(Math.abs(nextSpeed - speed) < 0.95, 'The downhill surface and governor keep adjacent speed changes smooth');
     assert.equal(kart.airborne, false);
     speed = nextSpeed;
-    peak = Math.max(peak, speed);
+    peak = Math.max(peak, nextSpeed);
   }
   assert.ok(kart.spherePos.z < start - 105);
   assert.ok(peak * 3.6 > 150 && peak * 3.6 < 160, `Downhill peak: ${(peak * 3.6).toFixed(1)} km/h`);

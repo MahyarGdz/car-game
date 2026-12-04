@@ -55,8 +55,12 @@ test('ordinary throttle builds pace progressively and brakes before reversing', 
   assert.ok(kart.sphereVel.z > 21 && kart.sphereVel.z < 23);
   const brake = { ...throttle, z: -1 };
   const brakeStart = kart.spherePos.z;
-  drive(30, brake);
+  drive(6, brake);
+  const initialLoad = kart.longitudinalLoad;
+  assert.ok(initialLoad > 0.25 && initialLoad < 0.75, 'Front loading builds progressively on brake application');
+  drive(24, brake);
   assert.ok(kart.sphereVel.z > 6 && kart.sphereVel.z < 11);
+  assert.ok(kart.longitudinalLoad > initialLoad + 0.15);
   for (let frame = 0; frame < 60 && kart.sphereVel.z > 0.55; frame++) drive(1, brake);
   assert.ok(kart.sphereVel.z >= 0 && kart.sphereVel.z <= 0.55);
   assert.ok(kart.spherePos.z - brakeStart > 7 && kart.spherePos.z - brakeStart < 12);
@@ -70,11 +74,28 @@ test('regular steering changes the heading while progressively redirecting momen
   drive(1, { ...throttle, x: 1 });
   assert.ok(kart.container.rotation.y < 0 && kart.container.rotation.y > -0.015);
   drive(30, { ...throttle, x: 1 });
-  assert.ok(kart.container.rotation.y < -0.8 && kart.container.rotation.y > -1.2);
+  assert.ok(kart.container.rotation.y < -0.38 && kart.container.rotation.y > -0.70);
   assert.ok(kart.sphereVel.x < -4);
-  assert.ok(slipAngle(kart) > 0.2 && slipAngle(kart) < 0.65);
+  assert.ok(slipAngle(kart) < 0.11, 'Normal steering redirects the vehicle with limited slip');
   drive(36, throttle);
   assert.ok(slipAngle(kart) < 0.14);
+});
+
+test('high-speed steering builds and returns without throwing the kart across the lane', () => {
+  const { kart, world, drive } = kartOnFlatRoad();
+  kart.setCoursePace('speedway');
+  const body = kart.rigidBody!;
+  rigidBody.setLinearVelocity(world, body, [0, 0, 70]);
+  rigidBody.setAngularVelocity(world, body, [140, 0, 0]);
+  kart.linearSpeed = 70 / 10.45;
+  drive(4, throttle);
+  drive(6, { ...throttle, x: 1 });
+  assert.ok(kart.container.rotation.y < 0 && kart.container.rotation.y > -0.01);
+  drive(24, { ...throttle, x: 1 });
+  assert.ok(kart.container.rotation.y < -0.035 && kart.container.rotation.y > -0.11);
+  assert.ok(kart.sphereVel.length() > 68 && slipAngle(kart) < 0.065);
+  drive(36, throttle);
+  assert.ok(Math.abs(kart.angularSpeed) < 0.10 && slipAngle(kart) < 0.06);
 });
 
 test('service braking and steering take the first Forest bends without leaving the asphalt', () => {
@@ -141,7 +162,7 @@ test('a medium kart contact ramps the shove over several grounded steps', () => 
       assert.ok(kart.spherePos.x - previousX < 0.035);
     }
   }
-  assert.ok(kart.sphereVel.x > 2);
+  assert.ok(kart.sphereVel.x > 1.6);
   assert.ok(kart.sphereVel.z - reference.kart.sphereVel.z < -5.8);
   assert.ok(kart.container.rotation.y > 0.02 && kart.container.rotation.y < 0.08);
   assert.ok(Math.abs(correctionX - 0.12) < 1e-6, 'The overlap correction does not inflate wheel travel');
@@ -158,7 +179,7 @@ test('a centered rear bump adds forward speed without steering the kart', () => 
   struck.drive(6, coasting);
   reference.drive(6, coasting);
   assert.ok(struck.kart.sphereVel.z - reference.kart.sphereVel.z > 3.5);
-  assert.equal(struck.kart.container.rotation.y, 0);
+  assert.ok(Math.abs(struck.kart.container.rotation.y) < 0.0001);
 });
 
 test('a hard head-on Speedway impact changes speed before the next physics step', () => {
@@ -286,7 +307,7 @@ test('a short controlled drift pays the first turbo while remaining near the rac
   const startX = kart.spherePos.x;
   drive(30, { ...throttle, x: 1, drift: true });
   assert.ok(kart.driftTier >= 1);
-  assert.ok(Math.abs(kart.spherePos.x - startX) < 1);
+  assert.ok(Math.abs(kart.spherePos.x - startX) < 1.6);
   const reserve = kart.nitro;
   drive(1, throttle);
   assert.ok(kart.boostTime > 0);
@@ -317,6 +338,22 @@ test('a trail-braked drift retains slip, allows countersteer and regains grip on
   drifting.drive(36, throttle);
   assert.equal(drifting.kart.drifting, false);
   assert.ok(slipAngle(drifting.kart) < 0.15);
+});
+
+test('power adds rear slip during a drift and lifting recovers some grip', () => {
+  const powered = kartOnFlatRoad();
+  const lifted = kartOnFlatRoad();
+  for (const fixture of [powered, lifted]) {
+    fixture.drive(150, throttle);
+    fixture.drive(24, { ...throttle, x: 1, drift: true });
+  }
+  const steadySteer = { ...throttle, x: 0.55, drift: true };
+  powered.drive(12, steadySteer);
+  lifted.drive(12, { ...steadySteer, z: 0 });
+  assert.ok(powered.kart.drifting && lifted.kart.drifting);
+  assert.ok(slipAngle(powered.kart) > slipAngle(lifted.kart) + 0.007);
+  assert.ok(powered.kart.angularSpeed < lifted.kart.angularSpeed - 0.03);
+  assert.ok(Math.abs(powered.kart.sphereVel.length() - lifted.kart.sphereVel.length()) < 0.6);
 });
 
 test('nitro spools, drains its reserve, then tapers into the normal pace', () => {

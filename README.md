@@ -22,17 +22,19 @@ Choose **Try Speedway** for long straights and speeds above 200 km/h. Ember can 
 | Shift | Hold while accelerating to use nitro |
 | Esc | Pause or resume |
 
+Brake before turning in. As you release the brake, the tires have more grip available for cornering. In a drift, ease off the throttle and steer toward the slide to straighten the kart.
+
 Touch devices have separate steering, throttle, brake, drift and nitro buttons. Every three clean road sections refill part of the nitro reserve. Press Drift while steering to build charge, then release when a tier lights up to collect a turbo and more nitro. Scoring follows your forward progress around the course, and a clean lap adds bonus points. Best lap, best score and tire marks persist when browser storage is available.
 
 ## Race with friends
 
 Open the [game](https://car-game.sakooapps.ir/?course=speedway), choose a course and kart, enter an optional multiplayer name, and select **Race with friends**. Copy one invite link and send it to up to three friends. Each opens it, chooses a kart, and selects **Join private race**. With at least two players on the grid, the host can select **Start race** once everyone selects **Ready up**. Each start and rematch shuffles the grid. Small nameplates identify the drivers above their karts. Everyone shares a countdown and races three laps. Each lap requires a full circuit and a forward finish-line crossing. The room panel shows each driver’s lap. The track map shows your heading arrow and the numbered positions of the other drivers. Open **Room** during the race to see who is connected, who finished, and who recently left. The host can select **Restart race** from the room panel during a race, or **Race again** on the results screen. Everyone keeps their seat and readies up for the next start using the same invite. Kart contact transfers momentum between drivers, with off-center impacts turning the karts. Forest Circuit, Pine Speedway, and Coastal Pass support private rooms.
 
-Keep the host tab open throughout the race. Anyone with the invite can occupy an open seat before the countdown. If a guest leaves during a race, the others keep racing while at least two remain. If the host leaves, the room closes. The online karts pass through each other, and each browser handles its own driving physics and lap validation. Solo records are saved separately.
+Keep the host tab open throughout the race. Anyone with the invite can occupy an open seat before the countdown. If a guest leaves during a race, the others keep racing while at least two remain. If the host leaves, the room closes. The room resolves contact between karts. Each browser advances its own driving physics and checks its lap progress. Solo records are saved separately.
 
 The SakooCloud deployment serves the game and its WebSocket relay from the same origin. The included Dockerfile runs both on port 80. Rooms live in memory on one replica. Restarting the process closes active rooms.
 
-The standalone static build uses PeerJS public signaling to connect the two browsers over WebRTC. No account is needed to play. On networks that block peer connections, the game operator can run the included WebSocket relay. With Node.js 24 or newer:
+The standalone static build uses PeerJS public signaling to connect the drivers’ browsers over WebRTC. No account is needed to play. On networks that block peer connections, the game operator can run the included WebSocket relay. With Node.js 24 or newer:
 
 ```bash
 npm ci
@@ -43,8 +45,8 @@ The relay listens on port 8080 by default. Use `PORT` to change it and `ROOM_ORI
 
 ## Architecture
 
-- `src/app/page.tsx` mounts the client game. `src/main.ts` owns the WebGL scene, inputs, HUD, chase camera and cleanup. Physics advances in fixed 60 Hz steps. The chase camera renders an interpolated kart pose between steps.
-- `src/game/racing/Vehicle.ts` applies torque to a crashcat sphere. Actual velocity and sideways slip drive the speed display, engine load, skids and drift charge. `KartModel.ts` builds the original open kart with independent wheel pivots, a driver, and twin exhausts.
+- `src/app/page.tsx` mounts the client game. `src/main.ts` owns the WebGL scene, inputs, HUD, chase camera and cleanup. Physics advances in fixed 60 Hz steps. The chase camera follows the interpolated kart and looks slightly toward its direction of travel during a slide.
+- `src/game/racing/Vehicle.ts` applies torque to a crashcat sphere. Front and rear tire forces turn and slow the kart using slip angle, available grip and weight transfer. Measured velocity drives the speed display and suspension, and actual sideways slip earns drift charge. `KartModel.ts` builds the original open kart with independent wheel pivots, a driver, and twin exhausts.
 - `Track.ts` builds the course surface and barriers with instanced geometry. Collider placement and rendered rail placement share the same dimensions. `TrackPath.ts` uses that asphalt geometry to distinguish the road from the shoulder. Encoded custom maps keep their own record IDs.
 - `Transmission.ts`, `Audio.ts`, and `public/worklets/EngineWorklet.js` turn transmission speed, RPM, throttle load and nitro into a live engine sound. Collision audio uses closing speed into the contact rather than the kart's throttle.
 - `timing.ts` validates ordered track visits and finish crossings. `Scoring.ts` awards ordered progress and clean driving points. `DriftMarks.ts` persists a bounded number of marks per map.

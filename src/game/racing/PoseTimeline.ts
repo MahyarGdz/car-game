@@ -20,11 +20,16 @@ export class PoseTimeline {
   private previousFrame: number | null = null;
   private offsets: { at: number; value: number }[] = [];
   private offset = 0;
+  private epoch = 0;
+  private lastReceipt: number | null = null;
 
-  push(pose: KartPose, receivedAt: number): void {
-    if (!Number.isFinite(receivedAt) || !Number.isFinite(pose.sampleTime)) return;
+  get revision(): number { return this.epoch; }
+  get lastReceivedAt(): number | null { return this.lastReceipt; }
+
+  push(pose: KartPose, receivedAt: number): boolean {
+    if (!Number.isFinite(receivedAt) || !Number.isFinite(pose.sampleTime)) return false;
     const last = this.samples.at(-1);
-    if (last && pose.sampleTime <= last.sampleTime) return;
+    if (last && (pose.sampleTime <= last.sampleTime || (this.lastReceipt !== null && receivedAt < this.lastReceipt))) return false;
     if (last) {
       const dt = (pose.sampleTime - last.sampleTime) / 1000;
       const distance = Math.hypot(pose.x - last.x, pose.y - last.y, pose.z - last.z);
@@ -34,13 +39,16 @@ export class PoseTimeline {
         this.offsets = [];
         this.playback = -Infinity;
         this.previousFrame = null;
+        this.epoch += 1;
       }
     }
+    this.lastReceipt = receivedAt;
     this.offsets.push({ at: receivedAt, value: receivedAt - pose.sampleTime });
     this.offsets = this.offsets.filter((entry) => receivedAt - entry.at <= OFFSET_WINDOW_MS).slice(-MAX_SAMPLES);
     this.offset = Math.min(...this.offsets.map((entry) => entry.value));
     this.samples.push(pose);
     if (this.samples.length > MAX_SAMPLES) this.samples.shift();
+    return true;
   }
 
   sample(now: number, distanceToPlayer = Infinity): KartPose | null {
