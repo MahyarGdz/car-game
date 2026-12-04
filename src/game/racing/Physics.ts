@@ -60,8 +60,8 @@ export function createSphereBody(world: PhysicsWorld, position: Vector3Tuple) {
   return rigidBody.create(world, {
     shape: sphere.create({ radius: 0.5 }), motionType: MotionType.DYNAMIC, objectLayer: world._OL_MOVING, position,
     mass: 1000, friction: 5, restitution: 0.1, linearDamping: 0.1, angularDamping: 4, gravityFactor: 1.5,
-    // Leave room above the engine's boost target so the solver does not clamp its duration or recovery.
-    maxAngularVelocity: 55,
+    // Keep the sphere's rotation uncapped at all three karts' boost speeds.
+    maxAngularVelocity: 100,
     motionQuality: MotionQuality.LINEAR_CAST,
   });
 }

@@ -9,6 +9,8 @@ npm install
 npm run dev
 ```
 
+Choose Pine Runner for balanced handling, Ember for top speed, or Glacier for quicker steering. Each kart has its own engine note. To switch during an attempt, pause and choose **End run and change kart**. Best laps and scores are kept separately for each kart and course.
+
 | Control | Action |
 | --- | --- |
 | W or ↑ | Accelerate |

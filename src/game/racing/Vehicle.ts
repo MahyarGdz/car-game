@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { rigidBody, type RigidBody, type World } from 'crashcat';
 import { automaticGear, engineRpm, RPM_IDLE, type Gear } from './Transmission';
 import { GROUND_Y } from './TrackPath';
+import { DEFAULT_KART_ID, type KartId } from './KartRoster';
 
 /** Pace is expressed in drive units; the rigid body travels in metres per second. */
-export const BASE_TOP_SPEED = 1.8;
+export const BASE_TOP_SPEED = 2.12;
 export const MAX_BOOST = 3.1;
 const ORIGINAL_TOP_SPEED = 1.5;
 const BOOST_DRIVE_SCALE = 0.26;
@@ -12,7 +13,7 @@ const MAX_BOOST_DRIVE = 0.65;
 const NITRO_BOOST_DRIVE = 0.57;
 const ROAD_SPEED_PER_DRIVE_UNIT = 10.45;
 /** Includes headroom above the flat-road boost pace for scoring checks. */
-export const MAX_PLAYER_SPEED = 27;
+export const MAX_PLAYER_SPEED = 36;
 const NITRO_DRAIN = 0.24;
 const NITRO_MIN_FORWARD_SPEED = 1.25;
 const HOP_SPEED = 1.5;
@@ -21,7 +22,13 @@ const DRIFT_EXIT_SPEED = 3;
 const GROUND_CLEARANCE = 0.15;
 const SHIFT_DWELL = 0.7;
 const TIRE_RADIUS = 0.355;
-const WHEEL_SPEED_PER_DRIVE_UNIT = 8.85;
+const WHEEL_SPEED_PER_DRIVE_UNIT = ROAD_SPEED_PER_DRIVE_UNIT;
+
+const KART_TUNING: Record<KartId, { topSpeed: number; acceleration: number; steering: number }> = {
+  pine: { topSpeed: BASE_TOP_SPEED, acceleration: 0.58, steering: 1 },
+  ember: { topSpeed: 2.38, acceleration: 0.54, steering: 0.92 },
+  glacier: { topSpeed: 2.02, acceleration: 0.67, steering: 1.06 },
+};
 /** Seconds of drift charge needed for each mini-turbo tier, and the boost it pays [power, seconds]. */
 export const DRIFT_TIERS = [0.55, 1.2, 2] as const;
 const DRIFT_BOOSTS: ReadonlyArray<readonly [number, number]> = [[0.9, 0.7], [1.3, 1], [1.8, 1.4]];
@@ -84,6 +91,7 @@ export class Vehicle {
   shieldTime = 0;
   item: ItemKind | null = null;
   private shiftCooldown = 0;
+  private kartId: KartId = DEFAULT_KART_ID;
   private nitroPressure = 0;
   private driveBonus = 0;
   private recoveringFromBoost = false;
@@ -107,13 +115,17 @@ export class Vehicle {
     this.container.add(this.visual);
   }
 
+  /** Applies a kart's drive tune. Called before the race starts. */
+  setKart(id: KartId): void {
+    this.kartId = id;
+  }
+
   /** Attaches a model; calling again swaps the kart's look. */
   init(model: THREE.Object3D): THREE.Group {
     this.visual.clear();
     this.wheels = []; this.steeringPivots.length = 0; this.bodyNode = null;
     this.wheelFL = this.wheelFR = this.wheelBL = this.wheelBR = null;
     const vehicleModel = model.clone(true);
-    this.visual.add(vehicleModel);
     vehicleModel.traverse((child) => {
       const name = child.name.toLowerCase();
       if (name === 'body') this.bodyNode = child;
@@ -138,7 +150,10 @@ export class Vehicle {
       this.steeringPivots.push(pivot);
     }
     if (vehicleModel.userData.hasIntegratedBodywork !== true) this.addDetails();
+    // Sample the model in visual-local coordinates even when the kart is far
+    // from spawn or rotated while the player changes their selection.
     this.addEffects(vehicleModel);
+    this.visual.add(vehicleModel);
     return this.container;
   }
 
@@ -284,7 +299,7 @@ export class Vehicle {
   private boostDrag(roadSpeed: number): number {
     if (!this.recoveringFromBoost || this.airborne) return 0;
     // Let rolling momentum run down after the burst without carrying its top speed into the next bend.
-    const pace = (BASE_TOP_SPEED * this.speedScale + this.driveBonus) * ROAD_SPEED_PER_DRIVE_UNIT * (this.offRoad ? 0.6 : 1);
+    const pace = (KART_TUNING[this.kartId].topSpeed * this.speedScale + this.driveBonus) * ROAD_SPEED_PER_DRIVE_UNIT * (this.offRoad ? 0.6 : 1);
     const overspeed = Math.max(0, roadSpeed - pace - 0.35);
     if (this.driveBonus === 0 && overspeed === 0) this.recoveringFromBoost = false;
     return Math.min(0.65, overspeed * 0.19);
@@ -292,10 +307,11 @@ export class Vehicle {
 
   private updateHeading(delta: number, roadSpeed: number): void {
     const direction = Math.sign(this.linearSpeed) || Math.sign(this.inputZ) || 1;
-    const steeringSpeed = this.linearSpeed > 0 ? this.linearSpeed * ORIGINAL_TOP_SPEED / BASE_TOP_SPEED : -this.linearSpeed;
+    const tune = KART_TUNING[this.kartId];
+    const steeringSpeed = this.linearSpeed > 0 ? this.linearSpeed * ORIGINAL_TOP_SPEED / tune.topSpeed : -this.linearSpeed;
     const grip = THREE.MathUtils.clamp(steeringSpeed, 0.2, 1);
     const steer = this.drifting ? this.driftDir * 0.24 + this.inputX * 0.76 : this.inputX;
-    let targetYaw = -steer * grip * 4 * direction;
+    let targetYaw = -steer * grip * 4 * tune.steering * direction;
     if (this.drifting) {
       targetYaw *= 1.18;
       const lateral = this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x;
@@ -311,7 +327,8 @@ export class Vehicle {
   private updateMotor(delta: number, stunned: boolean): void {
     const throttle = this.inputZ;
     const surfacePace = this.offRoad ? 0.6 : 1;
-    const top = BASE_TOP_SPEED * this.speedScale * surfacePace;
+    const tune = KART_TUNING[this.kartId];
+    const top = tune.topSpeed * this.speedScale * surfacePace;
     if (stunned || (throttle < 0 && this.linearSpeed > 0.01)) {
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, 0, delta * 8);
     } else if (throttle < 0) {
@@ -319,7 +336,7 @@ export class Vehicle {
     } else if (this.driveBonus > 0) {
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, top + this.driveBonus * surfacePace, delta * 2.8);
     } else {
-      const response = this.offRoad || this.linearSpeed > top ? 1.6 : throttle > 0 ? 0.63 : 0.5;
+      const response = this.offRoad || this.linearSpeed > top ? 1.6 : throttle > 0 ? tune.acceleration : 0.5;
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, throttle * top, delta * response);
     }
     this.linearSpeed *= Math.max(0, 1 - delta * 0.03);
@@ -327,19 +344,17 @@ export class Vehicle {
 
   private updateTransmission(delta: number, boosting: boolean): void {
     // Road speed selects gears. Bound free revs even if the kart is held against a wall.
-    const estimatedSpeed = this.linearSpeed * WHEEL_SPEED_PER_DRIVE_UNIT;
-    const measuredSpeed = this.rigidBody && this.physicsWorld ? this.sphereVel.dot(this.forward) : estimatedSpeed;
-    const forwardRatio = ORIGINAL_TOP_SPEED / BASE_TOP_SPEED;
-    const wheelSpeed = estimatedSpeed > 0 ? estimatedSpeed * forwardRatio : estimatedSpeed;
-    const roadSpeed = measuredSpeed > 0 ? measuredSpeed * forwardRatio : measuredSpeed;
+    const wheelSpeed = this.linearSpeed * WHEEL_SPEED_PER_DRIVE_UNIT;
+    const roadSpeed = this.rigidBody && this.physicsWorld ? this.sphereVel.dot(this.forward) : wheelSpeed;
+    const finalDrive = BASE_TOP_SPEED / KART_TUNING[this.kartId].topSpeed;
     const revSpeed = THREE.MathUtils.clamp(wheelSpeed, roadSpeed - 1.2, roadSpeed + 1.2);
     const throttle = boosting ? Math.max(0.75, this.inputZ) : this.inputZ;
     this.shiftCooldown = Math.max(0, this.shiftCooldown - delta);
     if (this.shiftCooldown === 0 || Math.abs(roadSpeed) < 0.25) {
-      const nextGear = automaticGear(this.gear, roadSpeed, throttle);
+      const nextGear = automaticGear(this.gear, roadSpeed, throttle, finalDrive);
       if (nextGear !== this.gear) { this.gear = nextGear; this.shiftCooldown = SHIFT_DWELL; }
     }
-    this.rpm = engineRpm(this.gear, revSpeed, throttle);
+    this.rpm = engineRpm(this.gear, revSpeed, throttle, finalDrive);
     this.engineLoad = Math.max(0, this.gear === -1 ? -throttle : throttle) * (this.shiftCooldown > SHIFT_DWELL - 0.18 ? 0.2 : 1);
   }
 

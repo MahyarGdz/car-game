@@ -58,6 +58,12 @@ test('AI karts drive the real colliders: laps complete, few respawns, fast but b
   assert.ok(airborne > 0, 'ramps launch karts');
   assert.ok(boosts > 0, 'pads, drifts or landings pay boosts');
   assert.ok(pickups > 4 && uses > 2, `AI collects and fires items: ${pickups}/${uses}`);
-  const order = race.standings().map((racer) => racer.distance);
-  assert.deepEqual(order, [...order].sort((a, b) => b - a));
+  const order = race.standings();
+  for (let index = 1; index < order.length; index += 1) {
+    const previous = order[index - 1];
+    const current = order[index];
+    if (previous.finishTime !== null && current.finishTime !== null) assert.ok(previous.finishTime <= current.finishTime);
+    else if (previous.finishTime === null && current.finishTime === null) assert.ok(previous.distance >= current.distance);
+    else assert.notEqual(previous.finishTime, null, 'Finished racers rank ahead of unfinished racers');
+  }
 });

@@ -144,11 +144,11 @@ test('the new default circuit ignores old records and only records a lap after t
 });
 
 test('automatic gears climb, hold with hysteresis, and downshift as speed falls', () => {
-  assert.equal(automaticGear(1, 5, 1), 2);
-  assert.equal(automaticGear(2, 5, 1), 2);
-  assert.equal(automaticGear(2, 2.2, 1), 1);
-  assert.equal(automaticGear(1, 4, 0.3), 2);
-  assert.equal(automaticGear(1, 4, 1), 1);
+  assert.equal(automaticGear(1, 7.5, 1), 2);
+  assert.equal(automaticGear(2, 7.5, 1), 2);
+  assert.equal(automaticGear(2, 4, 1), 1);
+  assert.equal(automaticGear(1, 6, 0.3), 2);
+  assert.equal(automaticGear(1, 6, 1), 1);
   assert.equal(automaticGear(5, 30, 1), 5);
   assert.equal(automaticGear(3, 2, -1), 2);
   assert.equal(automaticGear(1, 1, -1), 1);

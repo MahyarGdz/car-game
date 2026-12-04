@@ -4,8 +4,10 @@ import {
   MotionType, addBroadphaseLayer, addObjectLayer, box, createWorld, createWorldSettings,
   enableCollision, registerAll, rigidBody, updateWorld,
 } from 'crashcat';
+import * as THREE from 'three';
 import { createSphereBody } from './racing/Physics';
 import { Vehicle, type DriveInput } from './racing/Vehicle';
+import type { KartId } from './racing/KartRoster';
 
 const step = 1 / 60;
 const throttle = { x: 0, z: 1, touchActive: false };
@@ -40,12 +42,12 @@ function kartOnFlatRoad() {
 test('ordinary throttle builds pace progressively and brakes before reversing', () => {
   const { kart, drive } = kartOnFlatRoad();
   drive(60, throttle);
-  assert.ok(kart.sphereVel.z > 3.8 && kart.sphereVel.z < 4.6);
+  assert.ok(kart.sphereVel.z > 4.2 && kart.sphereVel.z < 5);
   drive(540, throttle);
-  assert.ok(kart.sphereVel.z > 18 && kart.sphereVel.z < 19.5);
+  assert.ok(kart.sphereVel.z > 21 && kart.sphereVel.z < 23);
   const brake = { ...throttle, z: -1 };
   drive(30, brake);
-  assert.ok(kart.sphereVel.z > 10 && kart.sphereVel.z < 13);
+  assert.ok(kart.sphereVel.z > 12 && kart.sphereVel.z < 16);
   drive(90, brake);
   assert.ok(kart.sphereVel.z < -1);
 });
@@ -55,8 +57,51 @@ test('regular steering changes the heading before momentum follows', () => {
   drive(135, throttle);
   drive(30, { ...throttle, x: 1 });
   assert.ok(kart.container.rotation.y < -1 && kart.container.rotation.y > -1.4);
-  assert.ok(kart.sphereVel.z > 10 && kart.sphereVel.z < 13);
+  assert.ok(kart.sphereVel.z > 12.5 && kart.sphereVel.z < 14);
   assert.ok(kart.sphereVel.x < -2.7 && kart.sphereVel.x > -3.8);
+});
+
+test('kart tunes use measured road speed for progressive gear changes and distinct pace', () => {
+  const speeds = new Map<KartId, number>();
+  for (const id of ['pine', 'ember', 'glacier'] as const) {
+    const { kart, drive } = kartOnFlatRoad();
+    kart.setKart(id);
+    const shifts: Array<{ time: number; speed: number }> = [];
+    let gear = kart.gear;
+    for (let frame = 1; frame <= 600; frame += 1) {
+      drive(1, throttle);
+      if (kart.gear !== gear) {
+        shifts.push({ time: frame / 60, speed: kart.sphereVel.z });
+        gear = kart.gear;
+      }
+    }
+    const pace = kart.sphereVel.z;
+    speeds.set(id, pace);
+    assert.equal(shifts.length, 4, `${id} reaches fifth without oscillating`);
+    assert.ok(shifts[0].time > 1, `${id} holds first through launch`);
+    for (let index = 1; index < shifts.length; index += 1) {
+      assert.ok(shifts[index].time - shifts[index - 1].time >= 0.8, `${id} shifts remain spaced apart`);
+    }
+    assert.ok(shifts[3].speed / pace > 0.9 && shifts[3].speed < pace, `${id} selects fifth near cruise`);
+    assert.ok(kart.rpm > 4800 && kart.rpm < 6500, `${id} cruise RPM is below the limiter`);
+  }
+  assert.ok(speeds.get('ember')! > speeds.get('pine')! + 1.5);
+  assert.ok(speeds.get('pine')! > speeds.get('glacier')! + 0.5);
+  assert.ok(speeds.get('ember')! < 27);
+});
+
+test('switching a kart keeps exhaust effects aligned with the model at any track position', () => {
+  const model = new THREE.Group();
+  model.add(new THREE.Mesh(new THREE.BoxGeometry(1, 0.6, 2), new THREE.MeshBasicMaterial()));
+  const kart = new Vehicle();
+  kart.container.position.set(123, 0, -89);
+  kart.container.rotation.y = Math.PI / 3;
+  kart.init(model);
+  const flame = kart.visual.getObjectByName('boost-flame');
+  assert.ok(flame);
+  assert.ok(Math.abs(flame.position.x) < 1);
+  assert.ok(flame.position.z < -0.5 && flame.position.z > -1.5);
+  assert.ok(flame.position.y > 0 && flame.position.y < 1);
 });
 
 test('held steering drift charges a tier and pays turbo plus reserve on release', () => {
@@ -79,7 +124,7 @@ test('nitro spools, drains its reserve, then tapers into the normal pace', () =>
   drive(9, { ...throttle, nitro: true });
   assert.ok(kart.nitroThrust > 0.9 && kart.nitroThrust < 1);
   drive(85, { ...throttle, nitro: true });
-  assert.ok(kart.sphereVel.z > 23 && kart.sphereVel.z < 25);
+  assert.ok(kart.sphereVel.z > 26 && kart.sphereVel.z < 29);
   drive(6, { ...throttle, nitro: true });
   assert.ok(kart.nitro < 1e-8);
   drive(1, throttle);
@@ -87,7 +132,7 @@ test('nitro spools, drains its reserve, then tapers into the normal pace', () =>
   drive(18, throttle);
   assert.equal(kart.nitroThrust, 0);
   drive(72, throttle);
-  assert.ok(kart.sphereVel.z < 20.5 && kart.sphereVel.z > 18);
+  assert.ok(kart.sphereVel.z < 24 && kart.sphereVel.z > 21);
 });
 
 test('nitro needs forward throttle and braking cancels both boost sources', () => {

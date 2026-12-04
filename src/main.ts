@@ -18,10 +18,11 @@ import { GameAudio } from './game/racing/Audio';
 import { assetPath } from './game/racing/assetPath';
 import { DriftMarks } from './game/racing/DriftMarks';
 import { createKartModel } from './game/racing/KartModel';
+import { DEFAULT_KART_ID, KART_ROSTER, type KartId } from './game/racing/KartRoster';
 import { ColorMapGLTFLoader } from './game/racing/Loader';
 import { SmokeTrails } from './game/racing/Particles';
 import { buildWallColliders, createSphereBody, raceImpactSpeed } from './game/racing/Physics';
-import { buildTrack, computeSpawnPosition, computeTrackBounds, decodeCells, ROAD_Y, type TrackCell } from './game/racing/Track';
+import { buildTrack, computeSpawnPosition, computeTrackBounds, decodeCells, DEFAULT_TRACK_ID, ROAD_Y, type TrackCell } from './game/racing/Track';
 import { TrackPath } from './game/racing/TrackPath';
 import { RaceScorer } from './game/racing/Scoring';
 import { DRIFT_TIERS, Vehicle, type DriveInput } from './game/racing/Vehicle';
@@ -41,13 +42,14 @@ const IMPACT_CUE_THRESHOLD = 0.3;
 const DRIVE_STEP = 1 / 60;
 const MAX_FRAME_TIME = 0.1;
 const SKY_COLOR = 0xa2c8bc;
+const KART_STORAGE_KEY = 'pine-circuit.selectedKart';
 const DRIVING_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ShiftLeft', 'ShiftRight']);
 
-function disposeScene(scene: THREE.Scene): void {
+function disposeObject(root: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
-  scene.traverse((object) => {
+  root.traverse((object) => {
     const renderable = object as THREE.Mesh;
     if (renderable.geometry) geometries.add(renderable.geometry);
     const value = renderable.material;
@@ -63,14 +65,17 @@ function disposeScene(scene: THREE.Scene): void {
   geometries.forEach((geometry) => geometry.dispose());
 }
 
-function disposeObject(root: THREE.Object3D): void {
-  const scratch = new THREE.Scene();
-  scratch.add(root);
-  disposeScene(scratch);
-  scratch.remove(root);
+function preferredKart(): KartId {
+  try {
+    const stored = localStorage.getItem(KART_STORAGE_KEY);
+    return KART_ROSTER.find(({ id }) => id === stored)?.id ?? DEFAULT_KART_ID;
+  } catch {
+    return DEFAULT_KART_ID;
+  }
 }
 
 export function startPistKajGame(app: HTMLDivElement): () => void {
+  let selectedKart = preferredKart();
   app.innerHTML = `
     <main class="game-shell">
       <div id="scene" role="img" tabindex="-1" aria-label="Chase camera following a racing kart through the woodland circuit"></div>
@@ -100,7 +105,20 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
           <p class="eyebrow" id="overlay-kicker">FOREST TIME TRIAL</p>
           <h1 id="overlay-title">Pine <em>Circuit</em></h1>
           <p id="overlay-copy">Find your line through the pines and beat your best lap.</p>
-          <button id="primary-action" class="primary-action" type="button" disabled>Loading circuit <span aria-hidden="true">→</span></button>
+          <fieldset id="kart-picker" class="kart-picker" disabled>
+            <legend>Choose a kart</legend>
+            <div class="kart-choices">
+              ${KART_ROSTER.map(({ id, name, trait }) => `
+                <label class="kart-choice" data-kart="${id}">
+                  <input type="radio" name="kart" value="${id}" ${id === selectedKart ? 'checked' : ''}>
+                  <span class="kart-card"><strong>${name}</strong><span>${trait}</span></span>
+                </label>`).join('')}
+            </div>
+          </fieldset>
+          <div class="overlay-actions">
+            <button id="primary-action" class="primary-action" type="button" disabled>Loading circuit <span aria-hidden="true">→</span></button>
+            <button id="garage-action" class="garage-action" type="button" hidden>End run and change kart</button>
+          </div>
           <p class="controls"><span><kbd>WASD</kbd> / <kbd>↑↓←→</kbd> Drive</span><span><kbd>SPACE</kbd> Drift</span><span><kbd>SHIFT</kbd> Nitro</span><span><kbd>ESC</kbd> Pause</span></p>
         </div>
       </section>
@@ -119,6 +137,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const kicker = get<HTMLElement>('#overlay-kicker');
   const copy = get<HTMLElement>('#overlay-copy');
   const action = get<HTMLButtonElement>('#primary-action');
+  const garageAction = get<HTMLButtonElement>('#garage-action');
+  const kartPicker = get<HTMLFieldSetElement>('#kart-picker');
   const pause = get<HTMLButtonElement>('#pause');
   const lap = get<HTMLElement>('#lap');
   const time = get<HTMLElement>('#race-time');
@@ -142,11 +162,14 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const touchPointers = new Map<number, string>();
   const touchControls = new Set<string>();
   let paused = true;
+  let inGarage = true;
   let ready = false;
   let disposed = false;
   let animationFrame = 0;
   let disposeRuntime: (() => void) | null = null;
   let gameAudio: GameAudio | null = null;
+  let resetRun: (() => void) | null = null;
+  let updateKart: ((id: KartId) => void) | null = null;
   let probeGrid: LightProbeGridWebGL | null = null;
 
   const scene = new THREE.Scene();
@@ -194,6 +217,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
 
   const setOverlay = (mode: 'intro' | 'paused') => {
     overlay.hidden = false;
+    kartPicker.hidden = mode !== 'intro';
+    garageAction.hidden = mode !== 'paused';
     if (mode === 'intro') {
       kicker.textContent = 'FOREST TIME TRIAL';
       title.innerHTML = 'Pine <em>Circuit</em>';
@@ -205,11 +230,13 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
       copy.textContent = '';
       action.innerHTML = 'Resume race <span aria-hidden="true">→</span>';
     }
-    action.focus();
+    const focusTarget = mode === 'intro' && ready ? kartPicker.querySelector<HTMLInputElement>('input:checked') : action;
+    focusTarget?.focus({ preventScroll: true });
   };
   const resume = () => {
     if (!ready) return;
     paused = false;
+    inGarage = false;
     gameAudio?.setPaused(false);
     overlay.hidden = true;
     sceneHost.focus({ preventScroll: true });
@@ -218,7 +245,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     announcer.textContent = 'Race resumed.';
   };
   const togglePause = () => {
-    if (!ready) return;
+    if (!ready || inGarage) return;
     paused = !paused;
     if (paused) {
       input.clear();
@@ -232,6 +259,21 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     else resume();
   };
   action.addEventListener('click', resume, options);
+  garageAction.addEventListener('click', () => {
+    if (!paused || inGarage) return;
+    inGarage = true;
+    resetRun?.();
+    setOverlay('intro');
+  }, options);
+  kartPicker.addEventListener('change', ({ target }) => {
+    if (!inGarage || !(target instanceof HTMLInputElement)) return;
+    const choice = KART_ROSTER.find(({ id }) => id === target.value);
+    if (!choice || choice.id === selectedKart) return;
+    selectedKart = choice.id;
+    try { localStorage.setItem(KART_STORAGE_KEY, selectedKart); } catch { /* selection works without storage */ }
+    updateKart?.(selectedKart);
+    announcer.textContent = `${choice.name} selected.`;
+  }, options);
   pause.addEventListener('click', togglePause, options);
   window.addEventListener('keydown', (event) => {
     if (event.code === 'Escape') {
@@ -267,6 +309,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   const cameraLookGoal = new THREE.Vector3();
   const cameraOffset = new THREE.Vector3(0, 2.25, -3.65);
   const cameraLookOffset = new THREE.Vector3(0, 0.54, 1.75);
+  const garageCameraOffset = new THREE.Vector3(2.5, 1.55, 3.4);
+  const garageLookOffset = new THREE.Vector3(-0.2, 0.5, 0.18);
   const start = async () => {
     registerAll();
     const loader = new ColorMapGLTFLoader();
@@ -310,17 +354,19 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     const body = createSphereBody(world, spawn.position);
     const vehicle = new Vehicle(spawn.position, spawn.angle);
     vehicle.rigidBody = body; vehicle.physicsWorld = world;
-    const vehicleGroup = vehicle.init(createKartModel());
+    vehicle.setKart(selectedKart);
+    const vehicleGroup = vehicle.init(createKartModel(undefined, selectedKart));
     vehicleGroup.position.set(spawn.position[0], spawn.position[1] - 0.5, spawn.position[2]);
-    camera.position.copy(cameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
-    cameraLook.copy(cameraLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
+    camera.position.copy(garageCameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
+    cameraLook.copy(garageLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
     camera.lookAt(cameraLook);
     scene.add(vehicleGroup);
     const particles = new SmokeTrails(scene);
     const trackId = cells ? encodedMap : null;
+    const recordId = () => selectedKart === DEFAULT_KART_ID ? trackId : `${trackId ?? DEFAULT_TRACK_ID}.${selectedKart}`;
     const driftMarks = new DriftMarks(scene, trackId);
-    const lapTracker = new LapTracker(cells, trackId);
-    const scorer = new RaceScorer(cells, trackId);
+    let lapTracker = new LapTracker(cells, recordId());
+    let scorer = new RaceScorer(cells, recordId());
     const trackPath = new TrackPath(cells);
     const formatScore = (value: number) => Math.floor(value).toString().padStart(6, '0');
     bestScore.textContent = formatScore(scorer.bestScore);
@@ -328,6 +374,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     const audio = new GameAudio();
     audio.init(camera, vehicleGroup);
     audio.setPaused(true);
+    audio.setKart(selectedKart);
     gameAudio = audio;
     let impactAnimation: Animation | null = null;
     disposeRuntime = () => { impactAnimation?.cancel(); particles.dispose(); driftMarks.dispose(); audio.dispose(); };
@@ -335,10 +382,34 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     let lastFrame: number | null = null;
     let accumulator = 0;
     let impactSpeed = 0;
+    let garageCamera = true;
     const previousPosition = vehicleGroup.position.clone();
     const previousHeading = vehicleGroup.quaternion.clone();
     const simulatedPosition = new THREE.Vector3();
     const simulatedHeading = new THREE.Quaternion();
+    const startingNitro = vehicle.nitro;
+    const restartAtGrid = () => {
+      vehicle.reset();
+      vehicle.nitro = startingNitro;
+      vehicle.offRoad = false;
+      previousPosition.copy(vehicleGroup.position);
+      previousHeading.copy(vehicleGroup.quaternion);
+      camera.position.copy(garageCameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
+      cameraLook.copy(garageLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
+      accumulator = 0;
+      lapTracker = new LapTracker(cells, recordId());
+      scorer = new RaceScorer(cells, recordId());
+      impactAnimation?.cancel();
+      feedback.hidden = true;
+    };
+    resetRun = restartAtGrid;
+    updateKart = (id) => {
+      vehicle.setKart(id);
+      disposeObject(vehicle.visual);
+      vehicle.init(createKartModel(undefined, id));
+      audio.setKart(id);
+      restartAtGrid();
+    };
     const contactListener: Listener = {
       onContactAdded(bodyA, bodyB, manifold) {
         if (bodyA !== body && bodyB !== body) return;
@@ -419,10 +490,14 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
         vehicleGroup.quaternion.slerpQuaternions(previousHeading, simulatedHeading, blend);
       }
       aimSun(vehicleGroup.position.x, vehicleGroup.position.z);
-      cameraGoal.copy(cameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
-      cameraLookGoal.copy(cameraLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
+      cameraGoal.copy(inGarage ? garageCameraOffset : cameraOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
+      cameraLookGoal.copy(inGarage ? garageLookOffset : cameraLookOffset).applyQuaternion(vehicleGroup.quaternion).add(vehicleGroup.position);
       // Follow the heading, not impact velocity or suspension roll; reset without a fly-through.
-      if (camera.position.distanceToSquared(cameraGoal) > 144) { camera.position.copy(cameraGoal); cameraLook.copy(cameraLookGoal); }
+      if (garageCamera !== inGarage || camera.position.distanceToSquared(cameraGoal) > 144) {
+        camera.position.copy(cameraGoal);
+        cameraLook.copy(cameraLookGoal);
+        garageCamera = inGarage;
+      }
       else { camera.position.lerp(cameraGoal, 1 - Math.exp(-delta * 12)); cameraLook.lerp(cameraLookGoal, 1 - Math.exp(-delta * 18)); }
       camera.lookAt(cameraLook);
       const targetFov = 57 + (reducedMotion.matches ? 0 : Math.min(3, roadSpeed * 0.12) + 2.5 * (paused ? 0 : vehicle.nitroThrust));
@@ -435,10 +510,11 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     };
     ready = true;
     action.disabled = false;
+    kartPicker.disabled = false;
     setOverlay('intro');
     animationFrame = requestAnimationFrame(tick);
   };
   start().catch((error: unknown) => { console.error(error); copy.textContent = 'The circuit could not load. Reload the page to try again.'; action.hidden = true; overlay.hidden = false; });
   setOverlay('intro');
-  return () => { disposed = true; cancelAnimationFrame(animationFrame); controller.abort(); disposeRuntime?.(); probeGrid?.dispose(); disposeScene(scene); renderer.dispose(); renderer.forceContextLoss(); sceneHost.replaceChildren(); app.replaceChildren(); };
+  return () => { disposed = true; cancelAnimationFrame(animationFrame); controller.abort(); disposeRuntime?.(); probeGrid?.dispose(); disposeObject(scene); renderer.dispose(); renderer.forceContextLoss(); sceneHost.replaceChildren(); app.replaceChildren(); };
 }
