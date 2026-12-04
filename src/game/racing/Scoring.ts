@@ -4,7 +4,6 @@ import { MAX_PLAYER_SPEED } from './Vehicle';
 type Point = { x: number; z: number };
 const CELL_POINTS = 20;
 const MAX_COMBO = 4;
-const MAX_TRAVEL_PER_SECOND = MAX_PLAYER_SPEED * 1.1;
 const MIN_SPEED = 0.5;
 
 export class RaceScorer {
@@ -20,7 +19,7 @@ export class RaceScorer {
   combo = 1;
   bestScore: number;
 
-  constructor(cells: TrackCell[] | null, trackId: string | null) {
+  constructor(cells: TrackCell[] | null, trackId: string | null, private readonly maxSpeed = MAX_PLAYER_SPEED) {
     const route = cells ?? TRACK_CELLS;
     const finishIndex = Math.max(0, route.findIndex((cell) => cell[2] === 'track-finish'));
     this.cells = [...route.slice(finishIndex), ...route.slice(0, finishIndex)];
@@ -29,17 +28,19 @@ export class RaceScorer {
     this.bestScore = this.loadBest();
   }
 
-  update(delta: number, position: Point, velocity: Point): void {
+  /** Returns true when the driver first earns progress in the next road section. */
+  update(delta: number, position: Point, velocity: Point): boolean {
     const unit = CELL_RAW * GRID_SCALE;
     const index = this.indices.get(`${Math.floor(position.x / unit)},${Math.floor(position.z / unit)}`) ?? null;
     if (!Number.isFinite(delta) || delta <= 0 || !Number.isFinite(position.x) || !Number.isFinite(position.z) || !Number.isFinite(velocity.x) || !Number.isFinite(velocity.z)) {
-      this.breakCombo(); this.previous = null; this.previousIndex = null; return;
+      this.breakCombo(); this.previous = null; this.previousIndex = null; return false;
     }
     if (index === null) this.breakCombo();
     const speed = Math.hypot(velocity.x, velocity.z);
     this.stoppedFor = speed < MIN_SPEED ? this.stoppedFor + delta : 0;
     if (this.stoppedFor >= 0.6) this.breakCombo();
 
+    let progressed = false;
     if (this.previous && this.previousIndex !== null && index !== null) {
       const dx = position.x - this.previous.x;
       const dz = position.z - this.previous.z;
@@ -51,11 +52,12 @@ export class RaceScorer {
       const travel = dx * forwardX + dz * forwardZ;
       const forwardSpeed = velocity.x * forwardX + velocity.z * forwardZ;
       if (index === this.previousIndex && travel < -0.02 && forwardSpeed <= -MIN_SPEED) this.breakCombo();
-      if (index === this.previousIndex + 1 && index === this.highestIndex + 1 && distance <= Math.max(0.25, MAX_TRAVEL_PER_SECOND * delta) && travel > 0 && forwardSpeed >= MIN_SPEED) {
+      if (index === this.previousIndex + 1 && index === this.highestIndex + 1 && distance <= Math.max(0.25, this.maxSpeed * 1.1 * delta) && travel > 0 && forwardSpeed >= MIN_SPEED) {
         this.highestIndex = index;
         this.streak += 1;
         this.combo = Math.min(MAX_COMBO, 1 + Math.floor((this.streak - 1) / 4));
         this.add(CELL_POINTS * this.combo);
+        progressed = true;
       } else if (index < this.previousIndex && !(this.previousIndex === this.cells.length - 1 && index === 0)) {
         this.breakCombo();
       } else if (index !== this.previousIndex && index !== 0 && index !== this.previousIndex + 1) {
@@ -64,6 +66,7 @@ export class RaceScorer {
     }
     this.previous = { x: position.x, z: position.z };
     this.previousIndex = index;
+    return progressed;
   }
 
   completeLap(lapTime: number, isBestLap: boolean): number {

@@ -126,6 +126,21 @@ meter::-moz-meter-bar { background: var(--gold); }
 .boost-instruments meter { width: 100%; }
 .boost-instruments[data-firing] { border-right-color: var(--mint); }
 .boost-instruments[data-firing] label[for="nitro-meter"] { color: var(--mint); }
+.boost-instruments[data-drift-ready] label[for="drift-meter"] { color: var(--gold); }
+.boost-feedback {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + .45rem);
+  width: max-content;
+  max-width: 13rem;
+  margin: 0;
+  padding: .48rem .6rem;
+  border-right: 3px solid var(--mint);
+  background: var(--panel);
+  color: var(--mint);
+  font: 800 .63rem/1.3 var(--mono);
+}
+.boost-feedback[hidden] { display: none; }
 
 .overlay {
   position: absolute;
@@ -143,6 +158,7 @@ meter::-moz-meter-bar { background: var(--gold); }
 .eyebrow { margin: 0 0 1rem; color: var(--mint); font: 750 .76rem/1.3 var(--mono); letter-spacing: .24em; }
 h1 { margin: 0; color: var(--cream); font: 850 clamp(3rem, 8vw, 6.35rem)/.95 "Avenir Next", "Segoe UI", Tahoma, sans-serif; letter-spacing: -.08em; }
 h1 em { display: block; color: var(--gold); font-style: normal; }
+.overlay[data-course="speedway"] h1 { font-size: clamp(2.8rem, 7vw, 5.3rem); }
 #overlay-copy { max-width: 22rem; margin: .95rem 0 1.7rem; color: var(--cream); font-size: clamp(.94rem, 1.7vw, 1.2rem); line-height: 1.5; }
 #overlay-copy:empty { margin-bottom: 1.5rem; }
 .kart-picker { min-width: 0; margin: 0 0 1.05rem; padding: 0; border: 0; }
@@ -171,10 +187,11 @@ h1 em { display: block; color: var(--gold); font-style: normal; }
 .kart-choice input:focus-visible + .kart-card { outline: 2px solid var(--mint); outline-offset: 3px; }
 .kart-picker:disabled .kart-card { opacity: .7; cursor: wait; }
 .overlay-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
-.garage-action { padding: .65rem .52rem; border: 1px solid var(--line); background: var(--panel); color: var(--cream); cursor: pointer; font: 700 .65rem/1.25 var(--mono); }
+.garage-action { padding: .65rem .52rem; border: 1px solid var(--line); background: var(--panel); color: var(--cream); cursor: pointer; font: 700 .65rem/1.25 var(--mono); text-decoration: none; }
 .garage-action:hover { border-color: var(--mint); color: var(--mint); }
 .controls { display: flex; flex-wrap: wrap; gap: .64rem .8rem; margin: 1.25rem 0 0; color: var(--muted); font: .64rem/1.25 var(--mono); }
 .controls span { white-space: nowrap; }
+.driving-tip { max-width: 22rem; margin: .85rem 0 0; color: var(--muted); font-size: .73rem; line-height: 1.4; }
 kbd { padding: .2rem .3rem; border: 1px solid #607c79; color: var(--cream); background: #1d3836; font: inherit; }
 .primary-action {
   display: inline-flex;

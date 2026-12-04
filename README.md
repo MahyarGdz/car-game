@@ -11,6 +11,8 @@ npm run dev
 
 Choose Pine Runner for balanced handling, Ember for top speed, or Glacier for quicker steering. Each kart has its own engine note. To switch during an attempt, pause and choose **End run and change kart**. Best laps and scores are kept separately for each kart and course.
 
+Choose **Try Speedway** for long straights and speeds above 200 km/h. Ember can reach about 300 km/h with nitro. Use the distance boards to brake before a bend. Return to **Forest Circuit** for the tighter woodland course.
+
 | Control | Action |
 | --- | --- |
 | W or ↑ | Accelerate |
@@ -20,7 +22,7 @@ Choose Pine Runner for balanced handling, Ember for top speed, or Glacier for qu
 | Shift | Hold while accelerating to use nitro |
 | Esc | Pause or resume |
 
-Touch devices have separate steering, throttle, brake, drift and nitro buttons. The nitro gauge shows the remaining reserve. Scoring follows your forward progress around the course, and a clean lap adds bonus points. Best lap, best score and tire marks are stored per map when browser storage is available.
+Touch devices have separate steering, throttle, brake, drift and nitro buttons. Every three clean road sections refill part of the nitro reserve. Press Drift while steering to build charge, then release when a tier lights up to collect a turbo and more nitro. Scoring follows your forward progress around the course, and a clean lap adds bonus points. Best lap, best score and tire marks persist when browser storage is available.
 
 ## Architecture
 

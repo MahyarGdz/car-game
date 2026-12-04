@@ -23,8 +23,20 @@ test('ordinary frame-sized movement across a tile boundary earns progress', () =
   const scorer = new RaceScorer(null, null);
   const x = at(TRACK_CELLS[0]).x;
   scorer.update(1 / 60, { x, z: unit - 0.1 }, { x: 0, z: 10 });
-  scorer.update(1 / 60, { x, z: unit + 0.1 }, { x: 0, z: 10 });
+  assert.equal(scorer.update(1 / 60, { x, z: unit + 0.1 }, { x: 0, z: 10 }), true);
+  assert.equal(scorer.update(1 / 60, { x, z: unit + 0.2 }, { x: 0, z: 10 }), false);
   assert.equal(scorer.score, 20);
+});
+
+test('only the high-speed course credits a fast boundary crossing, with no repeat reward', () => {
+  const forest = new RaceScorer(null, null);
+  const speedway = new RaceScorer(null, 'test-speedway', 94);
+  const x = at(TRACK_CELLS[0]).x;
+  for (const scorer of [forest, speedway]) scorer.update(1 / 60, { x, z: unit - 0.65 }, { x: 0, z: 84 });
+  assert.equal(forest.update(1 / 60, { x, z: unit + 0.75 }, { x: 0, z: 84 }), false);
+  assert.equal(speedway.update(1 / 60, { x, z: unit + 0.75 }, { x: 0, z: 84 }), true);
+  assert.equal(speedway.update(1 / 60, { x, z: unit - 0.1 }, { x: 0, z: -50 }), false);
+  assert.equal(speedway.update(1 / 60, { x, z: unit + 0.5 }, { x: 0, z: 36 }), false);
 });
 
 test('wheel spin, reverse, wall contact, off-road driving, teleporting, and retracing do not score', () => {

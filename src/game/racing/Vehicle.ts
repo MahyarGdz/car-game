@@ -14,6 +14,9 @@ const NITRO_BOOST_DRIVE = 0.57;
 const ROAD_SPEED_PER_DRIVE_UNIT = 10.45;
 /** Includes headroom above the flat-road boost pace for scoring checks. */
 export const MAX_PLAYER_SPEED = 36;
+export const SPEEDWAY_MAX_PLAYER_SPEED = 100;
+const SPEEDWAY_PACE = 2.8;
+const SPEEDWAY_BOOST = 2.2;
 const NITRO_DRAIN = 0.24;
 const NITRO_MIN_FORWARD_SPEED = 1.25;
 const HOP_SPEED = 1.5;
@@ -30,7 +33,7 @@ const KART_TUNING: Record<KartId, { topSpeed: number; acceleration: number; stee
   glacier: { topSpeed: 2.02, acceleration: 0.67, steering: 1.06 },
 };
 /** Seconds of drift charge needed for each mini-turbo tier, and the boost it pays [power, seconds]. */
-export const DRIFT_TIERS = [0.55, 1.2, 2] as const;
+export const DRIFT_TIERS = [0.35, 0.85, 1.5] as const;
 const DRIFT_BOOSTS: ReadonlyArray<readonly [number, number]> = [[0.9, 0.7], [1.3, 1], [1.8, 1.4]];
 export const TIER_COLORS = [0x4fc3ff, 0xffa23a, 0xd66bff] as const;
 export type DriveInput = { x: number; z: number; touchActive: boolean; drift?: boolean; nitro?: boolean };
@@ -80,7 +83,7 @@ export class Vehicle {
   nitro = 0.4;
   nitroActive = false;
   get nitroThrust(): number { return this.nitroPressure; }
-  get boostIntensity(): number { return this.driveBonus / MAX_BOOST_DRIVE; }
+  get boostIntensity(): number { return this.driveBonus / this.boostLimit; }
   drifting = false;
   driftDir = 0;
   driftCharge = 0;
@@ -92,6 +95,7 @@ export class Vehicle {
   item: ItemKind | null = null;
   private shiftCooldown = 0;
   private kartId: KartId = DEFAULT_KART_ID;
+  private speedway = false;
   private nitroPressure = 0;
   private driveBonus = 0;
   private recoveringFromBoost = false;
@@ -118,6 +122,19 @@ export class Vehicle {
   /** Applies a kart's drive tune. Called before the race starts. */
   setKart(id: KartId): void {
     this.kartId = id;
+  }
+
+  /** Enables the high-speed setup for a circuit built for faster driving. */
+  setSpeedway(enabled: boolean): void {
+    this.speedway = enabled;
+  }
+
+  private get topSpeed(): number {
+    return KART_TUNING[this.kartId].topSpeed * (this.speedway ? SPEEDWAY_PACE : 1);
+  }
+
+  private get boostLimit(): number {
+    return MAX_BOOST_DRIVE * (this.speedway ? SPEEDWAY_BOOST : 1);
   }
 
   /** Attaches a model; calling again swaps the kart's look. */
@@ -265,11 +282,12 @@ export class Vehicle {
       if (hop) rigidBody.setLinearVelocity(world, body, [this.sphereVel.x, HOP_SPEED, this.sphereVel.z]);
       if (this.spherePos.y < -10) { this.reset(); return; }
     }
-    this.acceleration = THREE.MathUtils.lerp(this.acceleration, this.linearSpeed + 0.25 * this.linearSpeed * Math.abs(this.linearSpeed), delta);
+    const suspensionSpeed = this.linearSpeed / (this.speedway ? SPEEDWAY_PACE : 1);
+    this.acceleration = THREE.MathUtils.lerp(this.acceleration, suspensionSpeed + 0.25 * suspensionSpeed * Math.abs(suspensionSpeed), delta);
     this.spinTime = Math.max(0, this.spinTime - delta);
     this.container.position.set(this.spherePos.x, this.spherePos.y - 0.5, this.spherePos.z);
     this.modelVelocity.subVectors(this.container.position, this.prevModelPos).divideScalar(Math.max(delta, 0.001)); this.prevModelPos.copy(this.container.position);
-    this.updateVisuals(delta);
+    this.updateVisuals(delta, suspensionSpeed);
     this.updateTransmission(delta, this.driveBonus > 0);
   }
 
@@ -292,26 +310,30 @@ export class Vehicle {
     const targetPressure = cost > 0 ? spent / cost * turning : 0;
     this.nitroPressure = THREE.MathUtils.damp(this.nitroPressure, targetPressure, this.nitroActive ? 17 : 14, delta);
     if (!this.nitroActive && this.nitroPressure < 0.02) this.nitroPressure = 0;
-    this.driveBonus = Math.min(MAX_BOOST_DRIVE, this.boost * BOOST_DRIVE_SCALE + this.nitroPressure * NITRO_BOOST_DRIVE);
+    const boostScale = this.speedway ? SPEEDWAY_BOOST : 1;
+    this.driveBonus = Math.min(this.boostLimit, (this.boost * BOOST_DRIVE_SCALE + this.nitroPressure * NITRO_BOOST_DRIVE) * boostScale);
     if (this.driveBonus > 0) this.recoveringFromBoost = true;
   }
 
   private boostDrag(roadSpeed: number): number {
     if (!this.recoveringFromBoost || this.airborne) return 0;
     // Let rolling momentum run down after the burst without carrying its top speed into the next bend.
-    const pace = (KART_TUNING[this.kartId].topSpeed * this.speedScale + this.driveBonus) * ROAD_SPEED_PER_DRIVE_UNIT * (this.offRoad ? 0.6 : 1);
+    const pace = (this.topSpeed * this.speedScale + this.driveBonus) * ROAD_SPEED_PER_DRIVE_UNIT * (this.offRoad ? 0.6 : 1);
     const overspeed = Math.max(0, roadSpeed - pace - 0.35);
     if (this.driveBonus === 0 && overspeed === 0) this.recoveringFromBoost = false;
-    return Math.min(0.65, overspeed * 0.19);
+    return Math.min(this.speedway ? 1.8 : 0.65, overspeed * 0.19);
   }
 
   private updateHeading(delta: number, roadSpeed: number): void {
     const direction = Math.sign(this.linearSpeed) || Math.sign(this.inputZ) || 1;
     const tune = KART_TUNING[this.kartId];
-    const steeringSpeed = this.linearSpeed > 0 ? this.linearSpeed * ORIGINAL_TOP_SPEED / tune.topSpeed : -this.linearSpeed;
+    const steeringSpeed = this.linearSpeed > 0 ? this.linearSpeed * ORIGINAL_TOP_SPEED / this.topSpeed : -this.linearSpeed;
     const grip = THREE.MathUtils.clamp(steeringSpeed, 0.2, 1);
     const steer = this.drifting ? this.driftDir * 0.24 + this.inputX * 0.76 : this.inputX;
     let targetYaw = -steer * grip * 4 * tune.steering * direction;
+    if (this.speedway) {
+      targetYaw *= 1 - 0.72 * THREE.MathUtils.smoothstep(Math.abs(roadSpeed), 18, 60);
+    }
     if (this.drifting) {
       targetYaw *= 1.18;
       const lateral = this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x;
@@ -328,7 +350,7 @@ export class Vehicle {
     const throttle = this.inputZ;
     const surfacePace = this.offRoad ? 0.6 : 1;
     const tune = KART_TUNING[this.kartId];
-    const top = tune.topSpeed * this.speedScale * surfacePace;
+    const top = this.topSpeed * this.speedScale * surfacePace;
     if (stunned || (throttle < 0 && this.linearSpeed > 0.01)) {
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, 0, delta * 8);
     } else if (throttle < 0) {
@@ -346,7 +368,7 @@ export class Vehicle {
     // Road speed selects gears. Bound free revs even if the kart is held against a wall.
     const wheelSpeed = this.linearSpeed * WHEEL_SPEED_PER_DRIVE_UNIT;
     const roadSpeed = this.rigidBody && this.physicsWorld ? this.sphereVel.dot(this.forward) : wheelSpeed;
-    const finalDrive = BASE_TOP_SPEED / KART_TUNING[this.kartId].topSpeed;
+    const finalDrive = BASE_TOP_SPEED / this.topSpeed;
     const revSpeed = THREE.MathUtils.clamp(wheelSpeed, roadSpeed - 1.2, roadSpeed + 1.2);
     const throttle = boosting ? Math.max(0.75, this.inputZ) : this.inputZ;
     this.shiftCooldown = Math.max(0, this.shiftCooldown - delta);
@@ -406,6 +428,10 @@ export class Vehicle {
     this.container.position.set(position[0], position[1] - 0.5, position[2]);
     this.prevModelPos.copy(this.container.position);
     this.modelVelocity.set(0, 0, 0);
+    if (this.bodyNode) {
+      this.bodyNode.rotation.x = 0;
+      this.bodyNode.rotation.z = 0;
+    }
     this.wheels.forEach((wheel) => { wheel.rotation.x = 0; });
     this.steeringPivots.forEach((pivot) => { pivot.rotation.y = 0; });
     this.gear = 1; this.rpm = RPM_IDLE; this.engineLoad = 0; this.shiftCooldown = 0;
@@ -417,10 +443,12 @@ export class Vehicle {
 
   reset(): void { this.respawnAt(this.respawnPoint.position, this.respawnPoint.heading); }
 
-  private updateVisuals(delta: number): void {
+  private updateVisuals(delta: number, suspensionSpeed: number): void {
     if (this.bodyNode) {
-      this.bodyNode.rotation.x = lerpAngle(this.bodyNode.rotation.x, -(this.linearSpeed - this.acceleration) / 6, delta * 10);
-      this.bodyNode.rotation.z = lerpAngle(this.bodyNode.rotation.z, -(this.inputX / 5) * this.linearSpeed, delta * 5);
+      const pitch = THREE.MathUtils.clamp((this.acceleration - suspensionSpeed) / 6, -0.3, 0.3);
+      const roll = THREE.MathUtils.clamp(-(this.inputX / 5) * suspensionSpeed, -0.33, 0.33);
+      this.bodyNode.rotation.x = lerpAngle(this.bodyNode.rotation.x, pitch, delta * 10);
+      this.bodyNode.rotation.z = lerpAngle(this.bodyNode.rotation.z, roll, delta * 5);
       this.bodyNode.position.y = THREE.MathUtils.lerp(this.bodyNode.position.y, 0.3, delta * 5);
     }
     if (this.spinTime > 0) this.visual.rotation.y += delta * 13;

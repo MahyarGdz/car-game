@@ -4,11 +4,12 @@ import * as THREE from 'three';
 import { addBroadphaseLayer, addObjectLayer, createWorld, createWorldSettings, enableCollision, registerAll, type World } from 'crashcat';
 import { buildRampColliders, buildWallColliders } from './racing/Physics';
 import { GROUND_Y, ROAD_HALF_WIDTH, TrackPath, UNIT } from './racing/TrackPath';
-import { buildTrack, CELL_RAW, GRID_SCALE, ORIENT_DEG, TRACK_CELLS } from './racing/Track';
+import { buildTrack, CELL_RAW, GRID_SCALE, ORIENT_DEG, SPEEDWAY_CELLS, TRACK_CELLS } from './racing/Track';
 
 test('off-road details stay outside the circuit and motion can be disabled', () => {
   const scene = new THREE.Scene();
   const animate = buildTrack(scene, {}, null);
+  assert.equal(scene.getObjectByName('speedway-braking-boards'), undefined);
   const road = new Set(TRACK_CELLS.map(([x, z]) => `${x},${z}`));
   const unit = CELL_RAW * GRID_SCALE;
   const matrix = new THREE.Matrix4();
@@ -39,6 +40,56 @@ test('off-road details stay outside the circuit and motion can be disabled', () 
     const materials = Array.isArray(object.material) ? object.material : [object.material];
     materials.forEach((material) => material.dispose());
   });
+});
+
+test('Speedway is a closed course with a long launch and return straight', () => {
+  const path = new TrackPath(SPEEDWAY_CELLS);
+  const unique = new Set(SPEEDWAY_CELLS.map(([x, z]) => `${x},${z}`));
+  assert.equal(unique.size, SPEEDWAY_CELLS.length);
+  assert.equal(SPEEDWAY_CELLS.filter((cell) => cell[2] === 'track-finish').length, 1);
+  for (const [index, node] of path.nodes.entries()) {
+    const next = path.nodes[(index + 1) % path.length];
+    assert.ok(Math.hypot(node.exit.x - next.entry.x, node.exit.z - next.entry.z) < 1e-8, 'Each segment joins its successor');
+    assert.ok(path.isOnRoad(node.waypoint.x, node.waypoint.z), 'The route stays on asphalt');
+  }
+  const corners = path.nodes.filter((node) => node.corner);
+  assert.equal(corners.length, 4);
+  const start = path.nodes[0].center;
+  assert.ok(Math.hypot(corners[0].entry.x - start.x, corners[0].entry.z - start.z) >= 700);
+  const [beforeReturn, afterReturn] = corners.slice(1, 3);
+  assert.ok(Math.hypot(afterReturn.entry.x - beforeReturn.exit.x, afterReturn.entry.z - beforeReturn.exit.z) >= 700);
+});
+
+test('Speedway brackets both long braking approaches with correctly placed distance boards', () => {
+  const scene = new THREE.Scene();
+  buildTrack(scene, {}, SPEEDWAY_CELLS, 'speedway');
+  const boards = scene.getObjectByName('speedway-braking-boards');
+  assert.ok(boards);
+  const path = new TrackPath(SPEEDWAY_CELLS);
+  const distancesByCorner = new Map<number, number[]>();
+  const worldNormal = new THREE.Vector3();
+  for (const sign of boards.children) {
+    const cornerIndex: number = sign.userData.cornerIndex;
+    const meters: number = sign.userData.distanceMeters;
+    const { entry, center, corner } = path.nodes[cornerIndex];
+    assert.ok(corner);
+    const inX = Math.sign(center.x - entry.x);
+    const inZ = Math.sign(center.z - entry.z);
+    const x = entry.x - sign.position.x;
+    const z = entry.z - sign.position.z;
+    assert.ok(Math.abs((x * inX + z * inZ) - meters) < 1e-8, 'The number measures distance to turn entry');
+    assert.ok(Math.abs(x * inZ - z * inX) > UNIT / 2 + 2, 'The board is beyond the rail');
+    sign.getWorldDirection(worldNormal);
+    assert.ok(worldNormal.x * inX + worldNormal.z * inZ < -0.99, 'The text faces approaching drivers');
+    const distances = distancesByCorner.get(cornerIndex) ?? [];
+    distances.push(meters);
+    distancesByCorner.set(cornerIndex, distances);
+  }
+  const fullApproaches = [...distancesByCorner.values()].filter((distances) => distances.includes(250));
+  assert.equal(fullApproaches.length, 2);
+  for (const distances of fullApproaches) {
+    assert.deepEqual(distances, [250, 250, 200, 200, 150, 150, 100, 100, 50, 50]);
+  }
 });
 
 test('the default route places ramps, boost pads and item rows on straights, with matching ramp colliders', () => {

@@ -40,6 +40,8 @@ export const DEFAULT_ROUTE = 'N8 W4 N3 W6 S4 W5 N3 W4 S13 E4 S5 E5 N4 E4 S3 E6 N
 export const TRACK_CELLS: TrackCell[] = routeToCells(DEFAULT_ROUTE);
 
 export const DEFAULT_TRACK_ID = 'pine-kart-circuit-v1';
+export const SPEEDWAY_TRACK_ID = 'pine-speedway-v1';
+export const SPEEDWAY_CELLS: TrackCell[] = routeToCells('N60 W6 S70 E6 N10');
 
 const roadUnit = CELL_RAW * GRID_SCALE;
 export const ROAD_HALF_WIDTH = (CELL_RAW / 2 - 1.1) * GRID_SCALE;
@@ -50,6 +52,104 @@ const ASPHALT_OUTER_RADIUS = CURVE_RADIUS + ROAD_HALF_WIDTH;
 const RAIL_OFFSET = (CELL_RAW / 2 - 0.25) * GRID_SCALE;
 const RAIL_THICKNESS = 0.5 * GRID_SCALE;
 const RAIL_HEIGHT = 0.9;
+
+const BRAKING_DISTANCES = [250, 200, 150, 100, 50] as const;
+const DIGIT_STROKES = ['abcedf', 'bc', 'abged', 'abgcd', 'fgbc', 'afgcd', 'afgecd', 'abc', 'abcdefg', 'abcdfg'];
+const STROKE_RECTS = {
+  a: [0, 0.64, 0.55, 0.15], b: [0.28, 0.33, 0.15, 0.43],
+  c: [0.28, -0.33, 0.15, 0.43], d: [0, -0.64, 0.55, 0.15],
+  e: [-0.28, -0.33, 0.15, 0.43], f: [-0.28, 0.33, 0.15, 0.43],
+  g: [0, 0, 0.55, 0.15],
+} as const;
+
+/** Mesh labels also work in server-side geometry checks without a canvas or font. */
+function distanceGlyph(distance: number): THREE.ShapeGeometry {
+  const digits = String(distance);
+  const rectangles: THREE.Shape[] = [];
+  for (const [index, digit] of [...digits].entries()) {
+    const center = (index - (digits.length - 1) / 2) * 0.91;
+    for (const stroke of DIGIT_STROKES[Number(digit)]) {
+      const [x, y, width, height] = STROKE_RECTS[stroke as keyof typeof STROKE_RECTS];
+      const left = center + x - width / 2;
+      const right = left + width;
+      const bottom = y - height / 2;
+      const top = bottom + height;
+      const rect = new THREE.Shape();
+      rect.moveTo(left, bottom);
+      rect.lineTo(right, bottom);
+      rect.lineTo(right, top);
+      rect.lineTo(left, top);
+      rect.closePath();
+      rectangles.push(rect);
+    }
+  }
+  return new THREE.ShapeGeometry(rectangles);
+}
+
+function buildSpeedwayBrakingBoards(scene: THREE.Scene, cells: TrackCell[]): void {
+  const group = new THREE.Group();
+  group.name = 'speedway-braking-boards';
+  const width = 4.65;
+  const sideOffset = RAIL_OFFSET + RAIL_THICKNESS / 2 + width / 2 + 0.45;
+  const frame = new THREE.BoxGeometry(width, 2.45, 0.15);
+  const face = new THREE.PlaneGeometry(width - 0.26, 2.19);
+  const stripe = new THREE.PlaneGeometry(width - 0.26, 0.24);
+  const post = new THREE.BoxGeometry(0.13, 1.8, 0.13);
+  const dark = new THREE.MeshBasicMaterial({ color: 0x18272d });
+  const white = new THREE.MeshBasicMaterial({ color: 0xf3ecd9 });
+  const gold = new THREE.MeshBasicMaterial({ color: 0xf9aa37 });
+  const glyphs = new Map<number, THREE.ShapeGeometry>();
+
+  for (const [index, [x, z, kind]] of cells.entries()) {
+    if (kind !== 'track-corner') continue;
+    const previous = cells[(index + cells.length - 1) % cells.length];
+    const dx = x - previous[0];
+    const dz = z - previous[1];
+    if (Math.abs(dx) + Math.abs(dz) !== 1) continue;
+
+    let straightTiles = 0;
+    for (let step = 1; step < cells.length; step += 1) {
+      const cell = cells[(index + cells.length - step) % cells.length];
+      if ((cell[2] !== 'track-straight' && cell[2] !== 'track-finish') || cell[0] !== x - dx * step || cell[1] !== z - dz * step) break;
+      straightTiles += 1;
+    }
+    const entryX = (x + 0.5 - dx / 2) * roadUnit;
+    const entryZ = (z + 0.5 - dz / 2) * roadUnit;
+    for (const distance of BRAKING_DISTANCES) {
+      if (distance + 2 > straightTiles * roadUnit) continue;
+      let label = glyphs.get(distance);
+      if (!label) {
+        label = distanceGlyph(distance);
+        glyphs.set(distance, label);
+      }
+      for (const side of [-1, 1]) {
+        const board = new THREE.Group();
+        board.name = 'speedway-braking-board';
+        board.userData.distanceMeters = distance;
+        board.userData.cornerIndex = index;
+        board.position.set(entryX - dx * distance + dz * side * sideOffset, ROAD_Y + 2.3, entryZ - dz * distance - dx * side * sideOffset);
+        board.rotation.y = Math.atan2(-dx, -dz);
+        board.add(new THREE.Mesh(frame, dark));
+        const inset = new THREE.Mesh(face, white);
+        inset.position.z = 0.078;
+        board.add(inset);
+        const accent = new THREE.Mesh(stripe, gold);
+        accent.position.set(0, 0.975, 0.082);
+        board.add(accent);
+        const number = new THREE.Mesh(label, dark);
+        number.position.set(0, -0.04, 0.085);
+        board.add(number);
+        for (const offset of [-0.32, 0.32]) {
+          const support = new THREE.Mesh(post, dark);
+          support.position.set(width * offset, -1.42, 0);
+          board.add(support);
+        }
+        group.add(board);
+      }
+    }
+  }
+  scene.add(group);
+}
 
 /** Evaluates the same quarter circle or straight surface used to draw the asphalt. */
 export function isOnAsphalt([gridX, gridZ, kind, orientation]: TrackCell, x: number, z: number): boolean {
@@ -104,23 +204,24 @@ export function forEachRoadBarrier(cells: TrackCell[], visit: (barrier: RoadBarr
   }
 }
 
-export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: TrackCell[] | null): (elapsed: number, reducedMotion: boolean) => void {
+export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: TrackCell[] | null, theme: 'forest' | 'speedway' = 'forest'): (elapsed: number, reducedMotion: boolean) => void {
+  const speedway = theme === 'speedway';
   const trackGroup = new THREE.Group();
   trackGroup.position.y = -0.5;
   const pieces = new THREE.Group();
   const decorations = new THREE.Group();
-  const cells = customCells ?? TRACK_CELLS;
+  const cells = customCells ?? (speedway ? SPEEDWAY_CELLS : TRACK_CELLS);
   const roadCellKeys = new Set(cells.map(([x, z]) => `${x},${z}`));
   const cornerKeys = new Set(cells.filter((cell) => cell[2] === 'track-corner').map(([x, z]) => `${x},${z}`));
   const raceDetails = new THREE.Group();
   raceDetails.name = 'race-surface-markings';
   const paint = new THREE.MeshStandardMaterial({ color: 0xfff5dc, roughness: 0.9 });
   const curbRed = new THREE.MeshStandardMaterial({ color: 0xeb5435, roughness: 0.85 });
-  const asphalt = new THREE.MeshStandardMaterial({ color: 0x344653, roughness: 0.93 });
-  const apron = new THREE.MeshStandardMaterial({ color: 0x657980, roughness: 0.98 });
+  const asphalt = new THREE.MeshStandardMaterial({ color: speedway ? 0x38414e : 0x344653, roughness: 0.93 });
+  const apron = new THREE.MeshStandardMaterial({ color: speedway ? 0x6a8297 : 0x657980, roughness: 0.98 });
   const gravel = new THREE.MeshStandardMaterial({ color: 0xa5815f, roughness: 1 });
   const railBase = new THREE.MeshStandardMaterial({ color: 0x26373e, roughness: 0.83 });
-  const rails = new THREE.MeshStandardMaterial({ color: 0x4d958c, roughness: 0.72 });
+  const rails = new THREE.MeshStandardMaterial({ color: speedway ? 0xf1a540 : 0x4d958c, roughness: 0.72 });
   const curbMaterials = [curbRed, paint];
   const surfaceInstances = new Map<THREE.BufferGeometry, Map<THREE.Material, THREE.Matrix4[]>>();
   const addInstance = (geometry: THREE.BufferGeometry, material: THREE.Material, matrix: THREE.Matrix4) => {
@@ -135,6 +236,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   const roadGeometry = new THREE.PlaneGeometry(edge * 2, roadUnit);
   const apronGeometry = new THREE.PlaneGeometry(apronHalfWidth * 2, roadUnit);
   const edgeGeometry = new THREE.PlaneGeometry(0.12, roadUnit);
+  const speedwayDash = speedway ? new THREE.PlaneGeometry(0.16, 3.8) : null;
   const curbGeometry = new THREE.PlaneGeometry(0.48, roadUnit / 8);
   const shoulderGeometry = new THREE.PlaneGeometry(2.2, roadUnit);
   const arcInner = ASPHALT_INNER_RADIUS;
@@ -185,6 +287,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
       const forwardX = Math.round(Math.sin(radians));
       const forwardZ = Math.round(Math.cos(radians));
       const nearBend = [-1, 1].some((direction) => cornerKeys.has(`${gridX + direction * forwardX},${gridZ + direction * forwardZ}`));
+      if (speedwayDash && kind === 'track-straight' && !nearBend) addPaint(speedwayDash, paint, 0, 0.013, 0);
       for (const side of [-1, 1]) {
         const adjacentX = gridX + Math.round(side * Math.cos(radians));
         const adjacentZ = gridZ - Math.round(side * Math.sin(radians));
@@ -240,6 +343,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     }
   }
   scene.add(raceDetails);
+  if (speedway) buildSpeedwayBrakingBoards(scene, cells);
 
   const guideShape = new THREE.Shape();
   guideShape.moveTo(0, -0.55); guideShape.lineTo(-0.46, 0.12); guideShape.lineTo(-0.18, 0.12);
@@ -250,6 +354,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   const guides = new THREE.Group(); guides.name = 'animated-track-guidance';
   cells.forEach((cell, index) => {
     const isCornerApproach = cell[2] === 'track-corner';
+    if (speedway && !isCornerApproach) return;
     if (!isCornerApproach && (index % 8 !== 2 || cell[2] !== 'track-straight')) return;
     const previous = isCornerApproach ? cells[(index + cells.length - 1) % cells.length] : cell;
     const next = isCornerApproach ? cell : cells[(index + 1) % cells.length];
@@ -290,6 +395,8 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   for (let gridZ = minZ - padding; gridZ <= maxZ + padding; gridZ += 1) {
     for (let gridX = minX - padding; gridX <= maxX + padding; gridX += 1) {
       if (occupied.has(`${gridX},${gridZ}`)) continue;
+      // Keep the speedway's first row beside the barriers clear of sightline obstructions.
+      if (speedway && DIRECTION_VECTORS.some(([dx, dz]) => occupied.has(`${gridX + dx},${gridZ + dz}`))) continue;
       const distanceX = gridX < minX ? minX - gridX : gridX > maxX ? gridX - maxX : 0;
       const distanceZ = gridZ < minZ ? minZ - gridZ : gridZ > maxZ ? gridZ - maxZ : 0;
       const x = (gridX + 0.5) * CELL_RAW;
@@ -361,8 +468,12 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   tabletop.position.set((minX + maxX + 1) * roadUnit / 2, ROAD_Y - 0.82, (minZ + maxZ + 1) * roadUnit / 2);
   tabletop.receiveShadow = true;
   scene.add(tabletop);
-  const room = new THREE.Mesh(new THREE.PlaneGeometry(800, 800), new THREE.MeshStandardMaterial({ color: 0xd9e5dc, roughness: 1 }));
-  room.rotation.x = -Math.PI / 2; room.position.y = -1.81; room.receiveShadow = true; scene.add(room);
+  const roomSize = speedway ? Math.max(800, (maxZ - minZ + padding * 2 + 1) * roadUnit + 200) : 800;
+  const room = new THREE.Mesh(new THREE.PlaneGeometry(roomSize, roomSize), new THREE.MeshStandardMaterial({ color: 0xd9e5dc, roughness: 1 }));
+  room.rotation.x = -Math.PI / 2;
+  room.position.set(speedway ? tabletop.position.x : 0, -1.81, speedway ? tabletop.position.z : 0);
+  room.receiveShadow = true;
+  scene.add(room);
 
   const markerGeometry = new THREE.BoxGeometry(0.24, 0.8, 0.24);
   const markerMaterial = new THREE.MeshStandardMaterial({ color: 0xf4c546, roughness: 0.6 });

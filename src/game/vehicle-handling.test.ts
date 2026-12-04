@@ -118,6 +118,19 @@ test('held steering drift charges a tier and pays turbo plus reserve on release'
   assert.equal(kart.nitro, expectedFuel);
 });
 
+test('a short controlled drift pays the first turbo while remaining near the racing line', () => {
+  const { kart, drive } = kartOnFlatRoad();
+  drive(145, throttle);
+  const startX = kart.spherePos.x;
+  drive(30, { ...throttle, x: 1, drift: true });
+  assert.ok(kart.driftTier >= 1);
+  assert.ok(Math.abs(kart.spherePos.x - startX) < 1);
+  const reserve = kart.nitro;
+  drive(1, throttle);
+  assert.ok(kart.boostTime > 0);
+  assert.ok(kart.nitro > reserve);
+});
+
 test('nitro spools, drains its reserve, then tapers into the normal pace', () => {
   const { kart, drive } = kartOnFlatRoad();
   drive(600, throttle);
