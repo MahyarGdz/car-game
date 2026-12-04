@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { CELL_RAW, DEFAULT_TRACK_ID, GRID_SCALE, TRACK_CELLS, type TrackCell } from './Track';
 
+/** Time available for fixed driving steps, bounded to 15 steps after a long foreground stall. */
+export function driveFrameSeconds(previousMs: number, nowMs: number, raceStartMs = previousMs): number {
+  const activeMs = nowMs - Math.max(previousMs, raceStartMs);
+  return THREE.MathUtils.clamp(activeMs, 0, 250) / 1000;
+}
+
 export const formatRaceTime = (seconds: number | null): string => {
   if (seconds === null || !Number.isFinite(seconds)) return '0:00.00';
   const minutes = Math.floor(seconds / 60);

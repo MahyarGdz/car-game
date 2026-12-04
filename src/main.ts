@@ -16,7 +16,7 @@ import {
 } from 'crashcat';
 import { GameAudio } from './game/racing/Audio';
 import { assetPath } from './game/racing/assetPath';
-import { chaseHeading } from './game/racing/ChaseCamera';
+import { chaseFieldOfView, chaseHeading } from './game/racing/ChaseCamera';
 import { DriftMarks } from './game/racing/DriftMarks';
 import { createKartModel } from './game/racing/KartModel';
 import { DEFAULT_KART_ID, KART_ROSTER, type KartId } from './game/racing/KartRoster';
@@ -24,7 +24,7 @@ import { ColorMapGLTFLoader } from './game/racing/Loader';
 import { onlineGridPose } from './game/racing/OnlineGrid';
 import { createDriverNameplate, driverLabel, removeDriverNameplate } from './game/racing/DriverNameplate';
 import { SLOT_COLORS } from './game/racing/GridColors';
-import { COAST_CELLS, COAST_TRACK_ID, buildCoastColliders, coastHeight } from './game/racing/CoastCourse';
+import { COAST_CELLS, COAST_TRACK_ID, buildCoastColliders, coastHeight, updateCoastWorld } from './game/racing/CoastCourse';
 import { buildCoastScenery } from './game/racing/CoastScenery';
 import { buildRoadSigns } from './game/racing/RoadSigns';
 import { MiniMap } from './game/racing/MiniMap';
@@ -35,7 +35,7 @@ import { buildTrack, computeSpawnPosition, computeTrackBounds, decodeCells, FORE
 import { TrackPath } from './game/racing/TrackPath';
 import { RaceScorer } from './game/racing/Scoring';
 import { COAST_MAX_PLAYER_SPEED, DRIFT_TIERS, MAX_PLAYER_SPEED, SPEEDWAY_MAX_PLAYER_SPEED, Vehicle, type DriveInput } from './game/racing/Vehicle';
-import { LapTracker, formatRaceTime } from './game/racing/timing';
+import { LapTracker, driveFrameSeconds, formatRaceTime } from './game/racing/timing';
 import type { KartContactEffect } from './game/multiplayer/KartContacts';
 import { mountRaceLobby, type OnlineRaceStart } from './game/multiplayer/Lobby';
 import { PLAYER_SLOTS, PRIVATE_RACE_LAPS, type RoomIdentity, type KartPose, type PlayerSlot } from './game/multiplayer/protocol';
@@ -52,7 +52,6 @@ const IMPACT_MIN_SPEED = 2.5;
 const IMPACT_FULL_SPEED = 24;
 const IMPACT_CUE_THRESHOLD = 0.3;
 const DRIVE_STEP = 1 / 60;
-const MAX_FRAME_TIME = 0.1;
 const SKY_COLOR = 0xa2c8bc;
 const KART_STORAGE_KEY = 'pine-circuit.selectedKart';
 const SECTIONS_PER_REFILL = 3;
@@ -220,6 +219,8 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     updateSound();
     if (event.detail && !paused) sceneHost.focus({ preventScroll: true });
   }, options);
+  let lastFrame: number | null = null;
+  document.addEventListener('visibilitychange', () => { lastFrame = null; }, options);
   let resetRun: (() => void) | null = null;
   let updateKart: ((id: KartId) => void) | null = null;
   let probeGrid: LightProbeGridWebGL | null = null;
@@ -306,7 +307,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     kicker.textContent = courseKicker;
     if (mode === 'intro') {
       title.innerHTML = coast ? 'Coastal <em>Pass</em>' : speedway ? 'Pine <em>Speedway</em>' : 'Pine <em>Circuit</em>';
-      copy.textContent = coast ? 'Cross the sea bridge and climb the mountain pass with the coastal gearing.' : speedway
+      copy.textContent = coast ? 'Build speed across the sea bridge, then brake for the mountain bends.' : speedway
         ? 'Build speed on the straights. Watch the distance boards and brake before the bends.'
         : 'Find your line through the pines and beat your best lap.';
       if (!encodedMap && new URLSearchParams(location.search).has('room')) {
@@ -325,6 +326,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
   };
   const resume = () => {
     if (!ready) return;
+    lastFrame = performance.now();
     paused = false;
     inGarage = false;
     gameAudio?.setPaused(false);
@@ -505,7 +507,6 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     let impactAnimation: Animation | null = null;
     disposeRuntime = () => { impactAnimation?.cancel(); particles.dispose(); driftMarks.dispose(); audio.dispose(); };
     let visualTime = 0;
-    let lastFrame: number | null = null;
     let accumulator = 0;
     let impactSpeed = 0;
     let pendingKartImpactSpeed = 0;
@@ -627,8 +628,10 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
     };
     const tick = (now: number) => {
       if (disposed) return;
-      const delta = lastFrame === null ? 0 : Math.min((now - lastFrame) / 1000, MAX_FRAME_TIME);
+      const frameStart = lastFrame ?? now;
       lastFrame = now;
+      const elapsed = Math.max(0, (now - frameStart) / 1000);
+      const delta = Math.min(elapsed, 0.1);
       const waitingForStart = online && now < onlineStart;
       if (online && !onlineFinished && !paused) {
         const remaining = Math.ceil((onlineStart - now) / 1000);
@@ -638,7 +641,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
         } else if (finishedRivals.size === 0) onlineCountdown.hidden = true;
       }
       rivals.update(now, vehicleGroup.position);
-      if (!paused && !waitingForStart) {
+      if (!paused && !waitingForStart && !document.hidden) {
         const touchNitro = touchControls.has('nitro');
         const braking = touchControls.has('brake') || input.has('KeyS') || input.has('ArrowDown');
         const accelerating = touchNitro || touchControls.has('accelerate') || input.has('KeyW') || input.has('ArrowUp');
@@ -652,12 +655,13 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
         };
         impactSpeed = pendingKartImpactSpeed;
         pendingKartImpactSpeed = 0;
-        accumulator += delta;
+        accumulator += driveFrameSeconds(frameStart, now, online ? onlineStart : undefined);
         const driving = controls.touchActive || controls.x !== 0 || controls.z !== 0 || controls.nitro === true;
         while (accumulator >= DRIVE_STEP) {
           previousPosition.copy(vehicleGroup.position);
           previousHeading.copy(vehicleGroup.quaternion);
-          updateWorld(world, contactListener, DRIVE_STEP);
+          if (coast) updateCoastWorld(world, contactListener, DRIVE_STEP);
+          else updateWorld(world, contactListener, DRIVE_STEP);
           const [x, , z] = body.position;
           vehicle.offRoad = !trackPath.isOnRoad(x / scale, z / scale);
           vehicle.update(DRIVE_STEP, controls);
@@ -773,7 +777,7 @@ export function startPistKajGame(app: HTMLDivElement): () => void {
       }
       cameraAnchor.copy(vehicleGroup.position);
       camera.lookAt(cameraLook);
-      const targetFov = 57 + (reducedMotion.matches ? 0 : Math.min(3, roadSpeed * 0.12) + 2.5 * (paused ? 0 : vehicle.nitroThrust));
+      const targetFov = chaseFieldOfView(roadSpeed, paused ? 0 : vehicle.nitroThrust, reducedMotion.matches);
       if (Math.abs(camera.fov - targetFov) > 0.01) { camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-delta * 3)); camera.updateProjectionMatrix(); }
       animateTrack(visualTime, reducedMotion.matches);
       renderer.render(scene, camera);

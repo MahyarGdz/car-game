@@ -1,5 +1,5 @@
 import { Euler, Quaternion, MathUtils } from 'three';
-import { MotionType, box, rigidBody, triangleMesh, type World } from 'crashcat';
+import { MotionType, box, rigidBody, triangleMesh, updateWorld, type Listener, type World } from 'crashcat';
 import { CELL_RAW, GRID_SCALE, ROAD_Y, forEachRoadBarrier, routeToCells } from './Track';
 import { TrackPath, UNIT } from './TrackPath';
 
@@ -88,7 +88,15 @@ export function forEachCoastBarrier(visit: (barrier: CoastBarrier) => void): voi
   });
 }
 
+/** Use short steps to resolve guardrails without casting against road seams at normal pace. */
+export function updateCoastWorld(world: World, listener: Listener | undefined, delta: number): void {
+  updateWorld(world, listener, delta / 2);
+  updateWorld(world, listener, delta / 2);
+}
+
 export function buildCoastColliders(world: World & { _OL_STATIC: number }): void {
+  // With two half-steps, retain swept collision for unusual overspeed beyond the governed pace.
+  world.settings.ccd.linearCastThreshold = 1.1;
   const positions: number[] = [];
   const indices: number[] = [];
   forEachCoastRoadSegment(({ leftStart, rightStart }) => {

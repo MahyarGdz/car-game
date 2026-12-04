@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chaseHeading } from './racing/ChaseCamera';
+import { chaseFieldOfView, chaseHeading } from './racing/ChaseCamera';
 
 test('a forward slide shifts the view toward travel within a bounded angle', () => {
   const right = chaseHeading(0, 0, 80, 18, 1, false);
@@ -20,4 +20,13 @@ test('the view crosses the heading seam by the short arc and responds consistent
     return heading;
   }
   assert.ok(Math.abs(sample(30) - sample(120)) < 1e-8);
+});
+
+test('the speed cue keeps building through cruise and boost and respects reduced motion', () => {
+  const values = [0, 14, 30, 50, 90].map(speed => chaseFieldOfView(speed, 0, false));
+  assert.equal(values[0], 57);
+  assert.ok(values.every((value, i) => i === 0 || value > values[i - 1]));
+  assert.ok(chaseFieldOfView(90, 1, false) > values[4]);
+  assert.ok(chaseFieldOfView(100, 1, false) < 68);
+  assert.equal(chaseFieldOfView(90, 1, true), 57);
 });

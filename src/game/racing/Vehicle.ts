@@ -16,21 +16,23 @@ const MAX_BOOST_DRIVE = 0.65;
 const NITRO_BOOST_DRIVE = 0.57;
 const ROAD_SPEED_PER_DRIVE_UNIT = 10.45;
 /** Includes headroom above the flat-road boost pace for scoring checks. */
-export const MAX_PLAYER_SPEED = 36;
+export const MAX_PLAYER_SPEED = 42;
 export const SPEEDWAY_MAX_PLAYER_SPEED = 100;
 /** Includes scoring headroom above the Coastal Pass speed governor. */
-export const COAST_MAX_PLAYER_SPEED = 46;
-const SPEEDWAY_PACE = 2.8;
+export const COAST_MAX_PLAYER_SPEED = 50;
+const FOREST_PACE = 1.24;
+const SPEEDWAY_PACE = 3.08;
 const SPEEDWAY_BOOST = 2.2;
-const COAST_PACE = 1.42;
+const COAST_PACE = 1.635;
 const COAST_BOOST = 1.22;
-const COAST_PACE_LIMIT = 43.5;
+const COAST_PACE_LIMIT = 45.9;
+const LOW_GEAR_PULL = 0.22;
 const NITRO_DRAIN = 0.24;
 const NITRO_MIN_FORWARD_SPEED = 1.25;
 const DRIFT_ENTRY_SPEED = 6;
 const DRIFT_EXIT_SPEED = 3;
 const GROUND_CLEARANCE = 0.15;
-const SHIFT_DWELL = 0.7;
+const SHIFT_DWELL = 0.8;
 const TIRE_RADIUS = 0.355;
 const WHEEL_SPEED_PER_DRIVE_UNIT = ROAD_SPEED_PER_DRIVE_UNIT;
 const REVERSE_ENTRY_SPEED = 0.55;
@@ -179,7 +181,7 @@ export class Vehicle {
   }
 
   private get paceMultiplier(): number {
-    return this.coursePace === 'coast' ? COAST_PACE : this.speedway ? SPEEDWAY_PACE : 1;
+    return this.coursePace === 'coast' ? COAST_PACE : this.speedway ? SPEEDWAY_PACE : FOREST_PACE;
   }
 
   private get boostMultiplier(): number {
@@ -403,7 +405,7 @@ export class Vehicle {
     this.updateSteering(delta, roadSpeed, planarSpeed);
     if (stunned || this.inputZ < 0) this.cancelBoost();
     else this.updateNitro(delta, input.nitro === true, roadSpeed);
-    this.updateMotor(delta, stunned, braking);
+    this.updateMotor(delta, stunned, braking, roadSpeed);
 
     if (body && world) {
       if (!this.airborne && !stunned) this.applyAxleForces(world, body, delta, roadSpeed, planarSpeed);
@@ -507,8 +509,9 @@ export class Vehicle {
     const tireMotion = THREE.MathUtils.smoothstep(planarSpeed, 0.12, 2.6);
     const frontLoad = STATIC_FRONT_LOAD + this.loadShift;
     const rearLoad = 1 - frontLoad;
-    const highSpeedBrake = this.speedway ? THREE.MathUtils.smoothstep(roadSpeed, 18, 60) * 10
-      : this.coursePace === 'coast' ? THREE.MathUtils.smoothstep(roadSpeed, 13, 35) * 7 : 0;
+    const highSpeedBrake = this.speedway ? THREE.MathUtils.smoothstep(roadSpeed, 18, 60) * 12
+      : this.coursePace === 'coast' ? THREE.MathUtils.smoothstep(roadSpeed, 13, 38) * 8
+        : THREE.MathUtils.smoothstep(roadSpeed, 17, 29) * 4;
     const brakeCapacity = (BRAKE_DECELERATION + highSpeedBrake) * this.surfaceGrip;
     const demand = Math.min(Math.max(0, roadSpeed) / Math.max(delta, 0.001), this.brakePressure * brakeCapacity * (1 - 0.35 * this.driftBlend));
     const brakeBias = THREE.MathUtils.lerp(frontLoad, 0.63 + this.loadShift * 0.65, 0.65);
@@ -555,7 +558,7 @@ export class Vehicle {
     this.addRollingVelocity(world, body, -this.sphereVel.x * drag, -this.sphereVel.z * drag);
   }
 
-  private updateMotor(delta: number, stunned: boolean, braking: boolean): void {
+  private updateMotor(delta: number, stunned: boolean, braking: boolean, roadSpeed: number): void {
     const throttle = this.inputZ;
     const surfacePace = this.offRoad ? 0.6 : 1;
     const tune = KART_TUNING[this.kartId];
@@ -567,7 +570,10 @@ export class Vehicle {
     } else if (this.driveBonus > 0) {
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, top + this.driveBonus * surfacePace, delta * 2.8);
     } else {
-      const response = this.offRoad || this.linearSpeed > top ? 1.6 : throttle > 0 ? tune.acceleration : 0.5;
+      // Bring the motor back up sooner after a launch or bend, then taper into its sustained gearing.
+      const speedFraction = roadSpeed / Math.max(1, top * ROAD_SPEED_PER_DRIVE_UNIT);
+      const pull = 1 + LOW_GEAR_PULL * (1 - THREE.MathUtils.smoothstep(speedFraction, 0.44, 0.84));
+      const response = this.offRoad || this.linearSpeed > top ? 1.6 : throttle > 0 ? tune.acceleration * pull : 0.5;
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, throttle * top, delta * response);
     }
     this.linearSpeed *= Math.max(0, 1 - delta * 0.03);

@@ -11,7 +11,7 @@ npm run dev
 
 Choose Pine Runner for balanced handling, Ember for top speed, or Glacier for quicker steering. Each kart has its own engine note. Use **Sound on** or **Sound off** in the top corner to toggle all game audio. Your choice is saved on this browser. To switch during an attempt, pause and choose **End run and change kart**. Best laps and scores are kept separately for each kart and course.
 
-Choose **Try Speedway** for long straights and speeds above 200 km/h. Ember can reach about 300 km/h with nitro. Use the distance boards to brake before a bend. Choose **Forest Circuit** for sweeping woodland bends, or **Coastal Pass** for a 3.55 km lap across a sea bridge and up a mountain ridge. Coastal gearing tops out around 108–126 km/h on level pavement, depending on the kart. Nitro raises that to about 135–155 km/h. Two Persian roadside signs appear around each circuit, including custom tracks.
+Choose **Try Speedway** for long straights and speeds above 200 km/h. Ember reaches about 274 km/h on throttle and 328 km/h with nitro on level pavement. Use the distance boards to brake before a bend. Choose **Forest Circuit** for sweeping woodland bends, or **Coastal Pass** for a 3.55 km lap across a sea bridge and up a mountain ridge. On level pavement the three karts reach about 95–110 km/h on Forest and custom tracks, and 125–147 km/h on Coastal Pass. Coastal nitro raises that to about 152–170 km/h. Two Persian roadside signs appear around each circuit, including custom tracks.
 
 | Control | Action |
 | --- | --- |

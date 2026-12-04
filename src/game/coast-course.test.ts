@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  addBroadphaseLayer, addObjectLayer, createWorld, createWorldSettings, enableCollision, registerAll, rigidBody, updateWorld,
+  addBroadphaseLayer, addObjectLayer, createWorld, createWorldSettings, enableCollision, registerAll, rigidBody,
 } from 'crashcat';
-import { COAST_BRIDGE, COAST_CELLS, COAST_DECK_HALF_WIDTH, buildCoastColliders, coastHeight, forEachCoastRoadSegment } from './racing/CoastCourse';
+import { COAST_BRIDGE, COAST_CELLS, COAST_DECK_HALF_WIDTH, buildCoastColliders, coastHeight, forEachCoastRoadSegment, updateCoastWorld } from './racing/CoastCourse';
 import { createSphereBody } from './racing/Physics';
 import { TrackPath } from './racing/TrackPath';
 import { Vehicle, type DriveInput } from './racing/Vehicle';
@@ -12,7 +12,7 @@ const step = 1 / 60;
 const throttle = { x: 0, z: 1, touchActive: false };
 registerAll();
 
-function coastalKart(z: number, heading = 0) {
+function coastalKart(z: number, heading = 0, x = COAST_BRIDGE.x) {
   const settings = createWorldSettings();
   settings.gravity = [0, -9.81, 0];
   const moving = addObjectLayer(settings, addBroadphaseLayer(settings));
@@ -21,7 +21,6 @@ function coastalKart(z: number, heading = 0) {
   const world = Object.assign(createWorld(settings), { _OL_MOVING: moving, _OL_STATIC: fixed });
   buildCoastColliders(world);
 
-  const x = COAST_BRIDGE.x;
   const spawn: [number, number, number] = [x, coastHeight(x, z) + 0.5, z];
   const kart = new Vehicle(spawn, heading);
   kart.setCoursePace('coast');
@@ -32,7 +31,7 @@ function coastalKart(z: number, heading = 0) {
   return {
     body, world, kart,
     drive(input: DriveInput) {
-      updateWorld(world, undefined, step);
+      updateCoastWorld(world, undefined, step);
       const [vx, , vz] = body.motionProperties.linearVelocity;
       kart.update(step, input);
       return Math.hypot(vx, vz);
@@ -107,7 +106,7 @@ test('downhill braking and bridge rails still constrain the rolling body', () =>
   assert.ok(bridge.kart.spherePos.y - 0.5 > COAST_BRIDGE.deckY - 0.04);
 });
 
-test('the fastest Coastal kart stays below 160 km/h on a downhill with stacked boost', () => {
+test('the fastest Coastal kart stays near 170 km/h on a downhill with stacked boost', () => {
   const start = 222;
   const { kart, world, body, drive } = coastalKart(start, Math.PI);
   kart.setKart('ember');
@@ -132,5 +131,29 @@ test('the fastest Coastal kart stays below 160 km/h on a downhill with stacked b
     peak = Math.max(peak, nextSpeed);
   }
   assert.ok(kart.spherePos.z < start - 105);
-  assert.ok(peak * 3.6 > 150 && peak * 3.6 < 160, `Downhill peak: ${(peak * 3.6).toFixed(1)} km/h`);
+  assert.ok(peak * 3.6 > 165 && peak * 3.6 < 172, `Downhill peak: ${(peak * 3.6).toFixed(1)} km/h`);
+});
+
+test('both Coastal bridge rails contain perpendicular and glancing impacts at boost speed', () => {
+  const centerZ = (COAST_BRIDGE.startZ + COAST_BRIDGE.endZ) / 2;
+  for (const side of [-1, 1]) {
+    for (const angle of [0, 0.72]) {
+      for (const clearance of [0.05, 0.14, 0.31, 0.72]) {
+        const x = COAST_BRIDGE.x + side * (COAST_DECK_HALF_WIDTH - 0.3125 - 0.5 - clearance);
+        const vx = side * Math.cos(angle) * 47;
+        const vz = Math.sin(angle) * 47;
+        const { body, world, kart, drive } = coastalKart(centerZ, Math.atan2(vx, vz), x);
+        kart.setKart('ember');
+        rigidBody.setLinearVelocity(world, body, [vx, 0, vz]);
+        rigidBody.setAngularVelocity(world, body, [vz * 2, 0, -vx * 2]);
+        for (let frame = 0; frame < 12; frame += 1) {
+          drive({ ...throttle, z: 0 });
+          assert.ok(Math.abs(kart.spherePos.x - COAST_BRIDGE.x) < COAST_DECK_HALF_WIDTH);
+          assert.equal(kart.airborne, false);
+        }
+        assert.ok(kart.sphereVel.x * side < 1, 'The rail arrests outward momentum');
+        if (angle > 0) assert.ok(kart.sphereVel.z > 20, 'A glancing strike retains travel along the bridge');
+      }
+    }
+  }
 });

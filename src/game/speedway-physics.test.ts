@@ -6,7 +6,7 @@ import {
 } from 'crashcat';
 import { createKartModel } from './racing/KartModel';
 import { createSphereBody } from './racing/Physics';
-import { Vehicle, type DriveInput } from './racing/Vehicle';
+import { SPEEDWAY_MAX_PLAYER_SPEED, Vehicle, type DriveInput } from './racing/Vehicle';
 import type { KartId } from './racing/KartRoster';
 
 registerAll();
@@ -42,7 +42,7 @@ function speedwayKart(id: KartId) {
 
 test('speedway tunes reach high speed with progressive road-based shifts', () => {
   for (const [id, min, max] of [
-    ['pine', 210, 230], ['ember', 240, 260], ['glacier', 200, 220],
+    ['pine', 240, 252], ['ember', 268, 282], ['glacier', 229, 244],
   ] as const) {
     const { kart, drive } = speedwayKart(id);
     const shifts: Array<{ time: number; speed: number }> = [];
@@ -58,28 +58,32 @@ test('speedway tunes reach high speed with progressive road-based shifts', () =>
     assert.ok(cruise > min && cruise < max, `${id} cruise ${cruise.toFixed(1)} km/h`);
     assert.equal(shifts.length, 4);
     assert.ok(shifts[0].time > 1, 'launch holds first gear');
+    for (let index = 1; index < shifts.length; index += 1) {
+      assert.ok(shifts[index].time - shifts[index - 1].time >= 0.8 - 1e-8, 'Upshifts remain spaced apart');
+    }
     assert.ok(shifts[3].speed > cruise * 0.9 && shifts[3].speed < cruise, 'fifth begins near cruise');
     assert.ok(kart.rpm > 4800 && kart.rpm < 6500, 'cruise RPM remains below redline');
   }
 });
 
-test('ember nitro reaches 300 km/h and braking promptly cancels it', () => {
+test('Ember tops 320 km/h under Speedway boost and still brakes before a turn', () => {
   const { kart, drive } = speedwayKart('ember');
   kart.init(createKartModel(undefined, 'ember'));
   drive(600, throttle);
   kart.nitro = 1;
   drive(150, { ...throttle, nitro: true });
-  assert.ok(kart.sphereVel.z * 3.6 >= 300);
+  assert.ok(kart.sphereVel.z * 3.6 >= 320);
+  assert.ok(kart.sphereVel.z < SPEEDWAY_MAX_PLAYER_SPEED - 5);
   assert.ok(kart.bodyNode && Math.abs(kart.bodyNode.rotation.x) <= 0.3, 'body remains grounded visually at full boost');
   const before = kart.spherePos.z;
   drive(1, { ...throttle, nitro: true, z: -1 });
   assert.equal(kart.nitroThrust, 0);
   drive(105, { ...throttle, z: -1 });
   assert.ok(kart.sphereVel.z * 3.6 < 40);
-  assert.ok(kart.spherePos.z - before < 58, 'service brakes leave room to turn after slowing from 300 km/h');
+  assert.ok(kart.spherePos.z - before < 62, 'service brakes leave room to turn after slowing from full boost');
 });
 
-test('continuous collision detects a narrow barrier at 300 km/h', () => {
+test('continuous collision detects a narrow barrier at full Speedway boost', () => {
   const { kart, world, fixed, drive } = speedwayKart('ember');
   drive(600, throttle);
   kart.nitro = 1;

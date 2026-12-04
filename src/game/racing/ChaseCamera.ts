@@ -12,3 +12,10 @@ export function chaseHeading(previous: number, nose: number, vx: number, vz: num
   const difference = angleDifference(nose + offset - previous);
   return angleDifference(previous + difference * (1 - Math.exp(-dt * 10)));
 }
+
+/** Widen the view gradually from launch through Speedway pace. Speed is in metres per second. */
+export function chaseFieldOfView(speed: number, thrust: number, reducedMotion: boolean): number {
+  if (reducedMotion) return 57;
+  const pace = 1 - Math.exp(-Math.max(0, speed) / 32);
+  return 57 + 8 * pace + 2.5 * MathUtils.clamp(thrust, 0, 1);
+}

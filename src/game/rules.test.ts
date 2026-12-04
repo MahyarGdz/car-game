@@ -5,7 +5,16 @@ import { DriftMarks } from './racing/DriftMarks';
 import { Vehicle } from './racing/Vehicle';
 import { CELL_RAW, DEFAULT_TRACK_ID, GRID_SCALE, buildTrack, computeSpawnPosition, decodeCells, encodeCells, TRACK_CELLS, type Orientation } from './racing/Track';
 import { automaticGear, engineRpm, RPM_IDLE, RPM_MAX, type Gear } from './racing/Transmission';
-import { LapTracker, formatRaceTime, hasVisitedRequiredCells, isForwardFinishCrossing } from './racing/timing';
+import { LapTracker, driveFrameSeconds, formatRaceTime, hasVisitedRequiredCells, isForwardFinishCrossing } from './racing/timing';
+
+test('driving keeps real time at eight fps and only advances after the starting signal', () => {
+  let elapsed = 0;
+  for (let frame = 0; frame < 8; frame++) elapsed += driveFrameSeconds(frame * 125, (frame + 1) * 125);
+  assert.equal(elapsed, 1);
+  assert.equal(driveFrameSeconds(100, 225, 200), 0.025);
+  assert.equal(driveFrameSeconds(100, 225, 300), 0);
+  assert.equal(driveFrameSeconds(100, 3100), 0.25);
+});
 
 test('formats lap times with minutes and hundredths', () => {
   assert.equal(formatRaceTime(65.2), '1:05.20');
@@ -178,7 +187,7 @@ test('automatic launch holds each gear and reaches fifth near top speed', () => 
   }
   assert.equal(vehicle.gear, 5);
   assert.equal(shiftTimes.length, 4);
-  assert.ok(shiftTimes[0] >= 0.65, 'First gear should last through launch');
+  assert.ok(shiftTimes[0] >= 0.55, 'First gear should last through launch');
   for (let index = 1; index < shiftTimes.length; index += 1) assert.ok(shiftTimes[index] - shiftTimes[index - 1] >= 0.69);
   assert.ok(shiftTimes[3] >= 4 && shiftTimes[3] <= 7);
   assert.ok(vehicle.rpm > 4500);
