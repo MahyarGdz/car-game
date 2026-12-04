@@ -2,93 +2,47 @@ import * as THREE from 'three';
 
 export const ORIENT_DEG: Record<number, number> = { 0: 0, 10: 180, 16: 90, 22: 270 };
 export const CELL_RAW = 9.99;
-export const GRID_SCALE = 0.75;
+export const GRID_SCALE = 1.25;
 export const TYPE_NAMES = ['track-straight', 'track-corner', 'track-bump', 'track-finish'] as const;
 export type TrackPiece = (typeof TYPE_NAMES)[number];
 export type Orientation = 0 | 10 | 16 | 22;
 export type TrackCell = [x: number, z: number, kind: TrackPiece, orientation: Orientation];
 export type ModelMap = Record<string, THREE.Object3D>;
 type DecorationKind = 'decoration-empty' | 'decoration-forest' | 'decoration-tents';
-type DecorationCell = [x: number, z: number, kind: DecorationKind, orientation: Orientation];
 const instanceDummy = new THREE.Object3D();
 
-export const TRACK_CELLS: TrackCell[] = [
-  [0, 0, 'track-finish', 0],
-  [0, 1, 'track-straight', 0], [0, 2, 'track-straight', 0], [0, 3, 'track-straight', 0],
-  [0, 4, 'track-straight', 0], [0, 5, 'track-straight', 0], [0, 6, 'track-straight', 0],
-  [0, 7, 'track-straight', 0], [0, 8, 'track-straight', 0], [0, 9, 'track-straight', 0],
-  [0, 10, 'track-straight', 0], [0, 11, 'track-straight', 0], [0, 12, 'track-corner', 22],
-  [-1, 12, 'track-straight', 22], [-2, 12, 'track-straight', 22], [-3, 12, 'track-straight', 22],
-  [-4, 12, 'track-straight', 22], [-5, 12, 'track-straight', 22], [-6, 12, 'track-straight', 22],
-  [-7, 12, 'track-straight', 22], [-8, 12, 'track-straight', 22], [-9, 12, 'track-straight', 22],
-  [-10, 12, 'track-corner', 10],
-  [-10, 11, 'track-straight', 10], [-10, 10, 'track-straight', 10], [-10, 9, 'track-straight', 10],
-  [-10, 8, 'track-corner', 0],
-  [-11, 8, 'track-straight', 22], [-12, 8, 'track-straight', 22], [-13, 8, 'track-straight', 22],
-  [-14, 8, 'track-straight', 22], [-15, 8, 'track-straight', 22], [-16, 8, 'track-corner', 16],
-  [-16, 9, 'track-straight', 0], [-16, 10, 'track-straight', 0], [-16, 11, 'track-straight', 0],
-  [-16, 12, 'track-straight', 0], [-16, 13, 'track-straight', 0], [-16, 14, 'track-straight', 0],
-  [-16, 15, 'track-straight', 0], [-16, 16, 'track-straight', 0], [-16, 17, 'track-corner', 22],
-  [-17, 17, 'track-straight', 22], [-18, 17, 'track-straight', 22], [-19, 17, 'track-straight', 22],
-  [-20, 17, 'track-straight', 22], [-21, 17, 'track-straight', 22], [-22, 17, 'track-straight', 22],
-  [-23, 17, 'track-straight', 22], [-24, 17, 'track-corner', 10],
-  [-24, 16, 'track-straight', 10], [-24, 15, 'track-straight', 10], [-24, 14, 'track-straight', 10],
-  [-24, 13, 'track-straight', 10], [-24, 12, 'track-straight', 10], [-24, 11, 'track-straight', 10],
-  [-24, 10, 'track-straight', 10], [-24, 9, 'track-straight', 10], [-24, 8, 'track-straight', 10],
-  [-24, 7, 'track-straight', 10], [-24, 6, 'track-straight', 10], [-24, 5, 'track-straight', 10],
-  [-24, 4, 'track-straight', 10], [-24, 3, 'track-straight', 10], [-24, 2, 'track-straight', 10],
-  [-24, 1, 'track-straight', 10], [-24, 0, 'track-straight', 10], [-24, -1, 'track-straight', 10],
-  [-24, -2, 'track-straight', 10], [-24, -3, 'track-straight', 10], [-24, -4, 'track-straight', 10],
-  [-24, -5, 'track-straight', 10], [-24, -6, 'track-straight', 10], [-24, -7, 'track-straight', 10],
-  [-24, -8, 'track-straight', 10], [-24, -9, 'track-straight', 10], [-24, -10, 'track-straight', 10],
-  [-24, -11, 'track-straight', 10], [-24, -12, 'track-straight', 10], [-24, -13, 'track-corner', 16],
-  [-23, -13, 'track-straight', 16], [-22, -13, 'track-straight', 16], [-21, -13, 'track-straight', 16],
-  [-20, -13, 'track-straight', 16], [-19, -13, 'track-straight', 16], [-18, -13, 'track-straight', 16],
-  [-17, -13, 'track-straight', 16], [-16, -13, 'track-straight', 16], [-15, -13, 'track-straight', 16],
-  [-14, -13, 'track-corner', 0],
-  [-14, -12, 'track-straight', 0], [-14, -11, 'track-straight', 0], [-14, -10, 'track-straight', 0],
-  [-14, -9, 'track-straight', 0], [-14, -8, 'track-straight', 0], [-14, -7, 'track-straight', 0],
-  [-14, -6, 'track-corner', 10],
-  [-13, -6, 'track-straight', 16], [-12, -6, 'track-straight', 16], [-11, -6, 'track-straight', 16],
-  [-10, -6, 'track-straight', 16], [-9, -6, 'track-straight', 16], [-8, -6, 'track-corner', 22],
-  [-8, -7, 'track-straight', 10], [-8, -8, 'track-straight', 10], [-8, -9, 'track-straight', 10],
-  [-8, -10, 'track-corner', 16],
-  [-7, -10, 'track-straight', 16], [-6, -10, 'track-straight', 16], [-5, -10, 'track-straight', 16],
-  [-4, -10, 'track-straight', 16], [-3, -10, 'track-straight', 16], [-2, -10, 'track-straight', 16],
-  [-1, -10, 'track-straight', 16], [0, -10, 'track-corner', 0],
-  [0, -9, 'track-straight', 0], [0, -8, 'track-straight', 0], [0, -7, 'track-straight', 0],
-  [0, -6, 'track-straight', 0], [0, -5, 'track-straight', 0], [0, -4, 'track-straight', 0],
-  [0, -3, 'track-straight', 0], [0, -2, 'track-straight', 0], [0, -1, 'track-straight', 0],
-];
+/** Port indices: 0 = -z, 1 = +x, 2 = +z, 3 = -x. */
+const DIRECTION_VECTORS: Array<[number, number]> = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+const STRAIGHT_ORIENTATION: Orientation[] = [10, 16, 0, 22];
+const CORNER_PORTS: Record<Orientation, [number, number]> = { 0: [2, 3], 10: [0, 1], 16: [1, 2], 22: [0, 3] };
+const COMPASS: Record<string, number> = { S: 0, E: 1, N: 2, W: 3 };
 
-export const DEFAULT_TRACK_ID = 'woodland-long-v4';
-
-export type SlalomPylon = { x: number; z: number; radius: number; height: number };
-const roadUnit = CELL_RAW * GRID_SCALE;
-const defaultSlalomPylons: readonly SlalomPylon[] = [3, 4, 5].flatMap((gridZ, gate) =>
-  [-1, 1].map((side) => ({
-    x: roadUnit / 2 + (gate % 2 === 0 ? 0.9 : -0.9) + side * 1.54,
-    z: (gridZ + 0.5) * roadUnit,
-    radius: 0.42,
-    height: 0.94,
-  })),
-);
-
-export function getSlalomPylons(customCells: TrackCell[] | null): readonly SlalomPylon[] {
-  return customCells ? [] : defaultSlalomPylons;
+/** Builds a closed route from compass legs ("N14 W6 ..."); the last cell of a leg that changes direction is a corner. */
+export function routeToCells(route: string): TrackCell[] {
+  const legs = route.trim().split(/\s+/).map((leg) => [COMPASS[leg[0]], Number(leg.slice(1))] as const);
+  const cells: TrackCell[] = [[0, 0, 'track-finish', STRAIGHT_ORIENTATION[legs[0][0]]]];
+  let x = 0; let z = 0;
+  legs.forEach(([direction, length], legIndex) => {
+    const next = legs[(legIndex + 1) % legs.length][0];
+    for (let step = 1; step <= length; step += 1) {
+      x += DIRECTION_VECTORS[direction][0]; z += DIRECTION_VECTORS[direction][1];
+      if (x === 0 && z === 0) return;
+      if (step === length && next !== direction) {
+        const ports = [(direction + 2) % 4, next].sort().join();
+        const orientation = (Object.keys(CORNER_PORTS).map(Number) as Orientation[]).find((value) => [...CORNER_PORTS[value]].sort().join() === ports)!;
+        cells.push([x, z, 'track-corner', orientation]);
+      } else cells.push([x, z, 'track-straight', STRAIGHT_ORIENTATION[direction]]);
+    }
+  });
+  return cells;
 }
 
-/** Campsites and paddock clearings beside the long circuit. */
-const DECO_CELLS: DecorationCell[] = [
-  [1, -1, 'decoration-tents', 22], [1, 2, 'decoration-tents', 22], [1, 5, 'decoration-tents', 22],
-  [-3, 4, 'decoration-tents', 0], [-4, 4, 'decoration-tents', 10],
-  [-7, 0, 'decoration-tents', 16], [-7, -1, 'decoration-tents', 16],
-  [1, 0, 'decoration-empty', 0], [1, 3, 'decoration-empty', 0], [1, 6, 'decoration-empty', 0],
-];
+export const DEFAULT_ROUTE = 'N14 W6 N4 W8 S8 W6 N14 W8 S12 E2 S6 W2 S16 E8 N5 E6 S6 E14 N11';
+export const TRACK_CELLS: TrackCell[] = routeToCells(DEFAULT_ROUTE);
 
-const NPCS: Array<[string, number, number, number]> = [
-  ['vehicle-truck-green', 1, 0, 0], ['vehicle-truck-purple', 1, 3, 15], ['vehicle-truck-red', 1, 6, -15],
-];
+export const DEFAULT_TRACK_ID = 'pine-grand-prix-v5';
+
+const roadUnit = CELL_RAW * GRID_SCALE;
 
 export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: TrackCell[] | null): (elapsed: number, reducedMotion: boolean) => void {
   const trackGroup = new THREE.Group();
@@ -223,14 +177,6 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     'decoration-empty': emptyPositions, 'decoration-forest': forestPositions, 'decoration-tents': tentPositions,
   };
 
-  if (!customCells) {
-    for (const [gridX, gridZ, kind, orientation] of DECO_CELLS) {
-      if (occupied.has(`${gridX},${gridZ}`)) continue;
-      occupied.add(`${gridX},${gridZ}`);
-      buckets[kind].push((gridX + 0.5) * CELL_RAW, (gridZ + 0.5) * CELL_RAW, ((ORIENT_DEG[orientation] ?? 0) / 90) | 0);
-    }
-  }
-
   const hash = (gridX: number, gridZ: number): number => {
     let value = gridX * 374761393 + gridZ * 668265263;
     value = (value ^ (value >> 13)) * 1274126177;
@@ -244,9 +190,9 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
       const distanceZ = gridZ < minZ ? minZ - gridZ : gridZ > maxZ ? gridZ - maxZ : 0;
       const x = (gridX + 0.5) * CELL_RAW;
       const z = (gridZ + 0.5) * CELL_RAW;
-      const woodland = !customCells && (gridZ <= -4 || (gridX <= -6 && gridZ <= 1));
+      const woodland = hash(gridX, gridZ) % 5 === 0;
       if (Math.max(distanceX, distanceZ) > 1 || woodland) forestPositions.push(x, z, 0);
-      else if (customCells && hash(gridX, gridZ) % 7 === 0) tentPositions.push(x, z, hash(gridX, gridZ) % 4);
+      else if (hash(gridX, gridZ) % 7 === 0) tentPositions.push(x, z, hash(gridX, gridZ) % 4);
       else emptyPositions.push(x, z, 0);
     }
   }
@@ -347,39 +293,6 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
   }
   if (!flagTips.length) { flagPoleGeometry.dispose(); flagPanelGeometry.dispose(); flagMaterials.forEach((material) => material.dispose()); }
 
-  const slalomPylons = getSlalomPylons(customCells);
-  if (slalomPylons.length) {
-    const slalom = new THREE.Group(); slalom.name = 'slalom-obstacles';
-    const { radius, height } = slalomPylons[0];
-    const orange = new THREE.MeshStandardMaterial({ color: 0xee6833, roughness: 0.68 });
-    const white = new THREE.MeshStandardMaterial({ color: 0xfff7df, roughness: 0.7 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x263b40, roughness: 0.88 });
-    const body = new THREE.CylinderGeometry(radius * 0.7, radius * 0.81, height - 0.16, 8);
-    const base = new THREE.CylinderGeometry(radius, radius, 0.14, 8);
-    const stripe = new THREE.CylinderGeometry(radius * 0.74, radius * 0.78, 0.12, 8);
-    const cap = new THREE.CylinderGeometry(radius * 0.7, radius * 0.7, 0.1, 8);
-    const part = (parent: THREE.Group, geometry: THREE.BufferGeometry, material: THREE.Material, y: number): void => {
-      const mesh = new THREE.Mesh(geometry, material); mesh.position.y = y; mesh.castShadow = true; parent.add(mesh);
-    };
-    slalomPylons.forEach((pylon) => {
-      const marker = new THREE.Group(); marker.name = 'slalom-pylon'; marker.position.set(pylon.x, -0.1, pylon.z);
-      part(marker, base, dark, 0.07); part(marker, body, orange, 0.48);
-      part(marker, stripe, white, 0.37); part(marker, stripe, white, 0.64); part(marker, cap, dark, 0.89);
-      slalom.add(marker);
-    });
-    const cueMaterial = new THREE.MeshBasicMaterial({ color: 0xf6cd65, side: THREE.DoubleSide });
-    const cueGeometry = new THREE.PlaneGeometry(0.25, 0.9);
-    for (const side of [-1, 1]) {
-      for (let index = 0; index < 3; index += 1) {
-        const cue = new THREE.Mesh(cueGeometry, cueMaterial);
-        cue.name = 'slalom-entry-cue'; cue.rotation.x = -Math.PI / 2;
-        cue.position.set(roadUnit / 2 + side * (1.05 + index * 0.32), -0.065, slalomPylons[0].z - roadUnit * 0.68);
-        slalom.add(cue);
-      }
-    }
-    scene.add(slalom);
-  }
-
   const finish = cells.find((cell) => cell[2] === 'track-finish');
   if (finish) {
     const gate = new THREE.Group();
@@ -413,19 +326,6 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     if (object instanceof THREE.Mesh) { object.castShadow = true; object.receiveShadow = true; }
   });
 
-  if (!customCells) {
-    for (const [name, gridX, gridZ, rotation] of NPCS) {
-      const source = models[name];
-      if (!source) continue;
-      const npc = source.clone();
-      npc.position.set((gridX + 0.5) * roadUnit, -0.1, (gridZ + 0.5) * roadUnit);
-      npc.rotation.y = THREE.MathUtils.degToRad(rotation + 180);
-      npc.traverse((object) => {
-        if (object instanceof THREE.Mesh) { object.castShadow = true; object.receiveShadow = true; }
-      });
-      scene.add(npc);
-    }
-  }
   return (elapsed, reducedMotion) => {
     flagTips.forEach(({ hinge, phase }) => { hinge.rotation.y = reducedMotion ? 0 : Math.sin(elapsed * 4 + phase) * 0.42; });
     if (guides.children.length) guideMaterials.forEach((material, index) => { material.opacity = reducedMotion ? 0.65 : 0.45 + 0.35 * (0.5 + 0.5 * Math.sin(elapsed * 5 - index * 1.2)); });

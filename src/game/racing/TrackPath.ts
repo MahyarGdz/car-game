@@ -1,0 +1,114 @@
+import * as THREE from 'three';
+import { CELL_RAW, GRID_SCALE, TRACK_CELLS, type TrackCell } from './Track';
+
+type Point = { x: number; z: number };
+const DIRS: Array<[number, number]> = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+const dirIndex = (dx: number, dz: number): number => DIRS.findIndex(([x, z]) => x === dx && z === dz);
+export const GROUND_Y = -0.115;
+export const UNIT = CELL_RAW * GRID_SCALE;
+export const ROAD_HALF_WIDTH = (CELL_RAW / 2 - 1.1) * GRID_SCALE;
+const CORNER_LINE_RADIUS = (CELL_RAW / 2) * GRID_SCALE;
+
+export type PathNode = {
+  cell: TrackCell; center: Point; entry: Point; exit: Point; waypoint: Point;
+  inDir: number; outDir: number; corner: boolean; heading: number;
+};
+export type Ramp = { x: number; z: number; heading: number; length: number; width: number; height: number };
+export type BoostPad = { x: number; z: number; heading: number; index: number };
+export type BoxRow = { index: number; points: Point[] };
+
+/** Ordered centerline of a closed cell route, starting at the finish line. Everything derives from cells so custom maps work. */
+export class TrackPath {
+  readonly nodes: PathNode[];
+  readonly ramps: Ramp[] = [];
+  readonly pads: BoostPad[] = [];
+  readonly boxRows: BoxRow[] = [];
+  private readonly lookup = new Map<string, number>();
+
+  constructor(cells: TrackCell[] | null) {
+    const route = cells?.length ? cells : TRACK_CELLS;
+    const finish = Math.max(0, route.findIndex((cell) => cell[2] === 'track-finish'));
+    const ordered = [...route.slice(finish), ...route.slice(0, finish)];
+    const count = ordered.length;
+    this.nodes = ordered.map((cell, index) => {
+      const previous = ordered[(index + count - 1) % count];
+      const next = ordered[(index + 1) % count];
+      const inDir = Math.max(0, dirIndex(cell[0] - previous[0], cell[1] - previous[1]));
+      const outDir = Math.max(0, dirIndex(next[0] - cell[0], next[1] - cell[1]));
+      const center = { x: (cell[0] + 0.5) * UNIT, z: (cell[1] + 0.5) * UNIT };
+      const half = UNIT / 2;
+      const entry = { x: center.x - DIRS[inDir][0] * half, z: center.z - DIRS[inDir][1] * half };
+      const exit = { x: center.x + DIRS[outDir][0] * half, z: center.z + DIRS[outDir][1] * half };
+      const corner = inDir !== outDir;
+      let waypoint = center;
+      if (corner) {
+        const inner = { x: center.x + (DIRS[outDir][0] - DIRS[inDir][0]) * half, z: center.z + (DIRS[outDir][1] - DIRS[inDir][1]) * half };
+        const length = Math.hypot(center.x - inner.x, center.z - inner.z);
+        waypoint = { x: inner.x + (center.x - inner.x) / length * CORNER_LINE_RADIUS, z: inner.z + (center.z - inner.z) / length * CORNER_LINE_RADIUS };
+      }
+      this.lookup.set(`${cell[0]},${cell[1]}`, index);
+      return { cell, center, entry, exit, waypoint, inDir, outDir, corner, heading: Math.atan2(DIRS[outDir][0], DIRS[outDir][1]) };
+    });
+    this.placeFeatures();
+  }
+
+  get length(): number { return this.nodes.length; }
+
+  indexAt(x: number, z: number): number | null {
+    return this.lookup.get(`${Math.floor(x / UNIT)},${Math.floor(z / UNIT)}`) ?? null;
+  }
+
+  /** Continuous progress inside one lap: node index plus fraction from entry to exit edge. */
+  progressAt(x: number, z: number, index: number): number {
+    const { entry, exit } = this.nodes[index];
+    const dx = exit.x - entry.x; const dz = exit.z - entry.z;
+    const t = ((x - entry.x) * dx + (z - entry.z) * dz) / (dx * dx + dz * dz);
+    return index + THREE.MathUtils.clamp(t, 0, 0.999);
+  }
+
+  /** Racing-line point for an index with a sideways lane offset in metres. */
+  waypoint(index: number, lane = 0, target = { x: 0, z: 0 }): Point {
+    const node = this.nodes[((index % this.length) + this.length) % this.length];
+    const [dx, dz] = DIRS[node.outDir];
+    target.x = node.waypoint.x + dz * lane;
+    target.z = node.waypoint.z - dx * lane;
+    return target;
+  }
+
+  /** Surface height under a point: flat ground plus ramps. */
+  groundHeight(x: number, z: number): number {
+    for (const ramp of this.ramps) {
+      const along = (x - ramp.x) * Math.sin(ramp.heading) + (z - ramp.z) * Math.cos(ramp.heading) + ramp.length / 2;
+      const side = (x - ramp.x) * Math.cos(ramp.heading) - (z - ramp.z) * Math.sin(ramp.heading);
+      if (along >= 0 && along <= ramp.length && Math.abs(side) <= ramp.width / 2) return GROUND_Y + ramp.height * along / ramp.length;
+    }
+    return GROUND_Y;
+  }
+
+  private placeFeatures(): void {
+    const count = this.length;
+    let index = 1; let longRun = 0;
+    while (index < count) {
+      if (this.nodes[index].corner || this.nodes[index].cell[2] !== 'track-straight') { index += 1; continue; }
+      const start = index;
+      while (index < count && !this.nodes[index].corner && this.nodes[index].cell[2] === 'track-straight') index += 1;
+      const length = index - start;
+      const nearGrid = (at: number) => at >= count - 3;
+      const heading = this.nodes[start].heading;
+      let rampAt = -1;
+      if (length >= 10 && longRun++ % 2 === 0) {
+        rampAt = start + Math.floor(length / 2);
+        const { center } = this.nodes[rampAt];
+        this.ramps.push({ x: center.x, z: center.z, heading, length: UNIT * 0.7, width: ROAD_HALF_WIDTH * 2, height: 1.5 });
+      }
+      if (length >= 5 && start + 2 !== rampAt && !nearGrid(start + 2)) {
+        const side = this.pads.length % 2 === 0 ? 1 : -1;
+        const point = this.waypoint(start + 2, side * ROAD_HALF_WIDTH * 0.4);
+        this.pads.push({ ...point, heading, index: start + 2 });
+      }
+      if (length >= 3 && !nearGrid(start + 1)) {
+        this.boxRows.push({ index: start + 1, points: [-1.5, -0.5, 0.5, 1.5].map((lane) => this.waypoint(start + 1, lane * ROAD_HALF_WIDTH * 0.42)) });
+      }
+    }
+  }
+}

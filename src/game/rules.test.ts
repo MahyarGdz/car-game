@@ -37,7 +37,7 @@ test('the long default route is one closed loop with matching model ports and an
   const cells = new Map(TRACK_CELLS.map((cell) => [`${cell[0]},${cell[1]}`, cell]));
   const ports = (cell: (typeof TRACK_CELLS)[number]): number[] => cell[2] === 'track-corner' ? cornerPorts[cell[3]] : cell[3] === 0 || cell[3] === 10 ? [0, 2] : [1, 3];
   assert.equal(cells.size, TRACK_CELLS.length, 'No overlapping road tiles');
-  assert.equal(TRACK_CELLS.length, 124);
+  assert.equal(TRACK_CELLS.length, 156);
   assert.ok(TRACK_CELLS.length * CELL_RAW * GRID_SCALE > 900, 'The revised circuit is substantially longer than the old loop');
   assert.equal(TRACK_CELLS.filter((cell) => cell[2] === 'track-finish').length, 1);
   const visited = new Set<string>();
@@ -74,7 +74,7 @@ test('the long default route is one closed loop with matching model ports and an
   for (let z = 1; z <= 6; z += 1) assert.deepEqual(cells.get(`0,${z}`), [0, z, 'track-straight', 0]);
 });
 
-test('default scenery and parked trucks leave every road tile clear', () => {
+test('default scenery leaves every road tile clear', () => {
   const scene = new THREE.Scene();
   const geometry = new THREE.BoxGeometry(1, 1, 1);
   const material = new THREE.MeshBasicMaterial();
@@ -85,7 +85,7 @@ test('default scenery and parked trucks leave every road tile clear', () => {
   buildTrack(scene, models, null);
   const road = new Set(TRACK_CELLS.map(([x, z]) => `${x},${z}`));
   const matrix = new THREE.Matrix4(); const position = new THREE.Vector3();
-  let decorationCount = 0; let parkedCount = 0;
+  let decorationCount = 0;
   scene.traverse((object) => {
     if (object instanceof THREE.InstancedMesh && object.geometry === geometry) {
       for (let index = 0; index < object.count; index += 1) {
@@ -93,13 +93,9 @@ test('default scenery and parked trucks leave every road tile clear', () => {
         assert.equal(road.has(`${Math.floor(position.x / CELL_RAW)},${Math.floor(position.z / CELL_RAW)}`), false);
         decorationCount += 1;
       }
-    } else if (object.name.startsWith('vehicle-truck-')) {
-      assert.equal(road.has(`${Math.floor(object.position.x / (CELL_RAW * GRID_SCALE))},${Math.floor(object.position.z / (CELL_RAW * GRID_SCALE))}`), false);
-      parkedCount += 1;
     }
   });
   assert.ok(decorationCount > 100);
-  assert.equal(parkedCount, 3);
   scene.traverse((object) => { if (object instanceof THREE.Mesh) { object.geometry.dispose(); const materials = Array.isArray(object.material) ? object.material : [object.material]; materials.forEach((value) => value.dispose()); } });
 });
 
@@ -172,7 +168,7 @@ test('RPM rises with wheel speed, falls on upshift, and stays bounded at idle/re
   assert.equal(engineRpm(5, 200, 1), RPM_MAX);
 });
 
-test('automatic launch holds each gear and reaches fifth near top speed', () => {
+test('kart launch is punchy, holds each gear briefly and reaches fifth near top speed', () => {
   const vehicle = new Vehicle();
   let previousGear: Gear = 1;
   const shiftTimes: number[] = [];
@@ -182,9 +178,9 @@ test('automatic launch holds each gear and reaches fifth near top speed', () => 
   }
   assert.equal(vehicle.gear, 5);
   assert.equal(shiftTimes.length, 4);
-  assert.ok(shiftTimes[0] >= 0.75, 'First gear should last through launch');
+  assert.ok(shiftTimes[0] >= 0.3, 'First gear should last through launch');
   for (let index = 1; index < shiftTimes.length; index += 1) assert.ok(shiftTimes[index] - shiftTimes[index - 1] >= 0.69);
-  assert.ok(shiftTimes[3] >= 6 && shiftTimes[3] <= 9);
+  assert.ok(shiftTimes[3] >= 2 && shiftTimes[3] <= 4, 'Arcade karts reach top gear in a few seconds');
   assert.ok(vehicle.rpm > 4500);
   assert.equal(vehicle.sphereVel.length(), 0, 'This idealized launch does not attach a physics body');
 });

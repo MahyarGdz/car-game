@@ -1,5 +1,7 @@
 import { MotionQuality, MotionType, box, rigidBody, sphere, type World } from 'crashcat';
-import { CELL_RAW, GRID_SCALE, ORIENT_DEG, TRACK_CELLS, getSlalomPylons, type TrackCell } from './Track';
+import * as THREE from 'three';
+import { CELL_RAW, GRID_SCALE, ORIENT_DEG, TRACK_CELLS, type TrackCell } from './Track';
+import { GROUND_Y, type TrackPath } from './TrackPath';
 
 type PhysicsWorld = World & { _OL_MOVING: number; _OL_STATIC: number };
 type Vector3Tuple = [number, number, number];
@@ -72,11 +74,25 @@ export function buildWallColliders(world: PhysicsWorld, customCells: TrackCell[]
     }
   }
 
-  for (const pylon of getSlalomPylons(customCells)) {
+}
+
+const RAMP_THICKNESS = 0.4;
+const yaw = new THREE.Quaternion();
+const pitch = new THREE.Quaternion();
+
+/** Ramps are thin tilted slabs whose top face rises from the road to the lip. */
+export function buildRampColliders(world: PhysicsWorld, path: TrackPath): void {
+  for (const ramp of path.ramps) {
+    const angle = Math.atan2(ramp.height, ramp.length);
+    const slope = Math.hypot(ramp.height, ramp.length);
+    yaw.setFromAxisAngle(new THREE.Vector3(0, 1, 0), ramp.heading);
+    pitch.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -angle);
+    const rotation = yaw.clone().multiply(pitch);
+    const offset = new THREE.Vector3(0, -RAMP_THICKNESS / 2, 0).applyQuaternion(rotation);
     rigidBody.create(world, {
-      shape: box.create({ halfExtents: [pylon.radius, pylon.height / 2, pylon.radius] }),
-      motionType: MotionType.STATIC, objectLayer: world._OL_STATIC,
-      position: [pylon.x, -0.1 + pylon.height / 2, pylon.z], friction: 0.6, restitution: 0.1,
+      shape: box.create({ halfExtents: [ramp.width / 2, RAMP_THICKNESS / 2, slope / 2] }), motionType: MotionType.STATIC,
+      objectLayer: world._OL_STATIC, position: [ramp.x + offset.x, GROUND_Y + ramp.height / 2 + offset.y, ramp.z + offset.z],
+      quaternion: [rotation.x, rotation.y, rotation.z, rotation.w], friction: 5, restitution: 0,
     });
   }
 }
