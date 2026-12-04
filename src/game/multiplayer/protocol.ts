@@ -9,8 +9,9 @@ export const MAX_PLAYERS = PLAYER_SLOTS.length;
 export const RACE_PLACES = [1, 2, 3, 4] as const;
 export const MAX_PLAYER_NAME_LENGTH = 20;
 export const MAX_ROOM_DEPARTURES = 4;
+export const PRIVATE_RACE_LAPS = 3;
 
-export type CourseId = 'forest' | 'speedway';
+export type CourseId = 'forest' | 'speedway' | 'coast';
 export type PlayerSlot = (typeof PLAYER_SLOTS)[number];
 
 export type KartPose = {
@@ -23,12 +24,13 @@ export type KartPose = {
 };
 
 export type RoomIdentity = { slot: PlayerSlot; kart: KartId; name?: string };
-export type RoomPlayer = RoomIdentity & { ready: boolean };
+export type RoomPlayer = RoomIdentity & { ready: boolean; completedLaps?: number };
 export type RaceResult = { slot: PlayerSlot; place: (typeof RACE_PLACES)[number]; timeMs: number };
 
 export type RoomSnapshot = {
   code: string;
   course: CourseId;
+  laps?: number;
   round: number;
   phase: 'lobby' | 'countdown' | 'racing' | 'finished';
   players: RoomPlayer[];
@@ -39,12 +41,13 @@ export type RoomSnapshot = {
 };
 
 export type ClientMessage =
-  | { type: 'create'; course: CourseId; kart: KartId; name?: string }
-  | { type: 'join'; roomCode: string; kart: KartId; name?: string }
+  | { type: 'create'; course: CourseId; kart: KartId; name?: string; laps?: number }
+  | { type: 'join'; roomCode: string; kart: KartId; name?: string; laps?: number }
   | { type: 'ready'; ready: boolean; round?: number }
   | { type: 'kart'; kart: KartId; round?: number }
   | { type: 'start'; round?: number }
   | { type: 'pose'; seq: number; pose: KartPose; round?: number }
+  | { type: 'lap'; completedLaps: number; round: number }
   | { type: 'finish'; round?: number }
   | { type: 'rematch'; round: number }
   | { type: 'leave' }
@@ -73,6 +76,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isKartId(kart: unknown): kart is KartId {
   return KART_ROSTER.some(({ id }) => id === kart);
+}
+
+function isCourse(value: unknown): value is CourseId {
+  return value === 'forest' || value === 'speedway' || value === 'coast';
+}
+
+function isLapCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= PRIVATE_RACE_LAPS;
 }
 
 function within(value: unknown, limit: number): value is number {
@@ -105,16 +116,16 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   const value = parseRecord(raw);
   if (!value) return null;
 
-  const { type, kart, course, roomCode, ready, seq, sentAt, name, round } = value;
+  const { type, kart, course, roomCode, ready, seq, sentAt, name, round, laps, completedLaps } = value;
   if (round !== undefined && !isRound(round)) return null;
   const scope = round === undefined ? {} : { round };
   switch (type) {
     case 'create':
     case 'join': {
-      if (!isKartId(kart) || (name !== undefined && typeof name !== 'string')) return null;
+      if (!isKartId(kart) || (name !== undefined && typeof name !== 'string') || (laps !== undefined && !isRound(laps))) return null;
       const selectedName = typeof name === 'string' ? normalizePlayerName(name) : '';
-      const identity = selectedName ? { kart, name: selectedName } : { kart };
-      if (type === 'create') return course === 'forest' || course === 'speedway' ? { type, course, ...identity } : null;
+      const identity = { kart, ...(selectedName ? { name: selectedName } : {}), ...(laps === undefined ? {} : { laps }) };
+      if (type === 'create') return isCourse(course) ? { type, course, ...identity } : null;
       return typeof roomCode === 'string' && ROOM_CODE_PATTERN.test(roomCode) ? { type, roomCode, ...identity } : null;
     }
     case 'ready':
@@ -128,6 +139,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case 'ping':
       return within(sentAt, Number.MAX_SAFE_INTEGER) && sentAt >= 0 ? { type, sentAt } : null;
+    case 'lap':
+      return round !== undefined && isLapCount(completedLaps) && completedLaps > 0 ? { type, completedLaps, round } : null;
     case 'start':
     case 'finish':
       return { type, ...scope };
@@ -158,14 +171,16 @@ function isRoomIdentity(value: unknown): value is RoomIdentity {
 }
 
 function isRoomPlayer(value: unknown): value is RoomPlayer {
-  return isRecord(value) && typeof value.ready === 'boolean' && isRoomIdentity(value);
+  return isRecord(value) && typeof value.ready === 'boolean' &&
+    (value.completedLaps === undefined || isLapCount(value.completedLaps)) && isRoomIdentity(value);
 }
 
 function isRoom(value: unknown): value is RoomSnapshot {
   if (!isRecord(value)) return false;
-  const { code, course, round, phase, players, departures, startAt, serverNow, results } = value;
+  const { code, course, round, laps, phase, players, departures, startAt, serverNow, results } = value;
   return typeof code === 'string' && ROOM_CODE_PATTERN.test(code) &&
-    (course === 'forest' || course === 'speedway') &&
+    isCourse(course) &&
+    (laps === undefined || isRound(laps)) &&
     isRound(round) &&
     (phase === 'lobby' || phase === 'countdown' || phase === 'racing' || phase === 'finished') &&
     Array.isArray(players) && players.length >= 1 && players.length <= MAX_PLAYERS &&

@@ -5,7 +5,8 @@ import {
   enableCollision, registerAll, rigidBody, updateWorld,
 } from 'crashcat';
 import * as THREE from 'three';
-import { createSphereBody } from './racing/Physics';
+import { buildWallColliders, createSphereBody } from './racing/Physics';
+import { TrackPath } from './racing/TrackPath';
 import { Vehicle, type DriveInput } from './racing/Vehicle';
 import type { KartId } from './racing/KartRoster';
 
@@ -30,6 +31,7 @@ function kartOnFlatRoad() {
   kart.physicsWorld = world;
   return {
     kart,
+    world,
     drive(frames: number, input: DriveInput) {
       for (let frame = 0; frame < frames; frame += 1) {
         updateWorld(world, undefined, step);
@@ -39,6 +41,11 @@ function kartOnFlatRoad() {
   };
 }
 
+function slipAngle(kart: Vehicle): number {
+  const difference = kart.container.rotation.y - Math.atan2(kart.sphereVel.x, kart.sphereVel.z);
+  return Math.abs(Math.atan2(Math.sin(difference), Math.cos(difference)));
+}
+
 test('ordinary throttle builds pace progressively and brakes before reversing', () => {
   const { kart, drive } = kartOnFlatRoad();
   drive(60, throttle);
@@ -46,19 +53,68 @@ test('ordinary throttle builds pace progressively and brakes before reversing', 
   drive(540, throttle);
   assert.ok(kart.sphereVel.z > 21 && kart.sphereVel.z < 23);
   const brake = { ...throttle, z: -1 };
+  const brakeStart = kart.spherePos.z;
   drive(30, brake);
-  assert.ok(kart.sphereVel.z > 12 && kart.sphereVel.z < 16);
-  drive(90, brake);
+  assert.ok(kart.sphereVel.z > 6 && kart.sphereVel.z < 11);
+  for (let frame = 0; frame < 60 && kart.sphereVel.z > 0.55; frame++) drive(1, brake);
+  assert.ok(kart.sphereVel.z >= 0 && kart.sphereVel.z <= 0.55);
+  assert.ok(kart.spherePos.z - brakeStart > 7 && kart.spherePos.z - brakeStart < 12);
+  drive(60, brake);
   assert.ok(kart.sphereVel.z < -1);
 });
 
-test('regular steering changes the heading before momentum follows', () => {
+test('regular steering changes the heading while progressively redirecting momentum', () => {
   const { kart, drive } = kartOnFlatRoad();
   drive(135, throttle);
+  drive(1, { ...throttle, x: 1 });
+  assert.ok(kart.container.rotation.y < 0 && kart.container.rotation.y > -0.015);
   drive(30, { ...throttle, x: 1 });
-  assert.ok(kart.container.rotation.y < -1 && kart.container.rotation.y > -1.4);
-  assert.ok(kart.sphereVel.z > 12.5 && kart.sphereVel.z < 14);
-  assert.ok(kart.sphereVel.x < -2.7 && kart.sphereVel.x > -3.8);
+  assert.ok(kart.container.rotation.y < -0.8 && kart.container.rotation.y > -1.2);
+  assert.ok(kart.sphereVel.x < -4);
+  assert.ok(slipAngle(kart) > 0.2 && slipAngle(kart) < 0.65);
+  drive(36, throttle);
+  assert.ok(slipAngle(kart) < 0.14);
+});
+
+test('service braking and steering take the first Forest bends without leaving the asphalt', () => {
+  const path = new TrackPath(null);
+  const directions = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
+  const corners = path.nodes.flatMap((node, index) => node.corner ? [index] : []).slice(0, 2);
+  assert.equal(corners.length, 2);
+
+  for (const index of corners) {
+    const { kart, world, drive } = kartOnFlatRoad();
+    const body = kart.rigidBody!;
+    buildWallColliders(world, null);
+    const corner = path.nodes[index];
+    const [dx, dz] = directions[corner.inDir];
+    const [outX, outZ] = directions[corner.outDir];
+    const entrySpeed = 13.75;
+    kart.respawnAt([corner.entry.x - dx * 7, 0.5, corner.entry.z - dz * 7], Math.atan2(dx, dz));
+    drive(20, { ...throttle, z: 0 });
+    rigidBody.setLinearVelocity(world, body, [dx * entrySpeed, 0, dz * entrySpeed]);
+    rigidBody.setAngularVelocity(world, body, [dz * entrySpeed / 0.5, 0, -dx * entrySpeed / 0.5]);
+    kart.linearSpeed = entrySpeed / 10.45;
+
+    let passedApex = false;
+    let reachedExit = false;
+    for (let frame = 0; frame < 145; frame++) {
+      const { x, z } = kart.spherePos;
+      const speed = frame === 0 ? entrySpeed : Math.hypot(kart.sphereVel.x, kart.sphereVel.z);
+      const toApexX = corner.waypoint.x - x;
+      const toApexZ = corner.waypoint.z - z;
+      passedApex ||= Math.hypot(toApexX, toApexZ) < 2.7 || toApexX * outX + toApexZ * outZ <= 0;
+      const target = passedApex ? path.nodes[index + 1].exit : corner.waypoint;
+      const error = Math.atan2(target.x - x, target.z - z) - kart.container.rotation.y;
+      const steer = THREE.MathUtils.clamp(-1.7 * Math.atan2(Math.sin(error), Math.cos(error)), -1, 1);
+      drive(1, { ...throttle, x: steer, z: passedApex ? 0.75 : speed > 11 ? -0.55 : 0.38 });
+      assert(path.isOnRoad(kart.spherePos.x, kart.spherePos.z));
+      assert.ok(Math.hypot(kart.sphereVel.x, kart.sphereVel.z) > 4.5, 'The kart carries speed through the bend');
+      reachedExit = path.indexAt(kart.spherePos.x, kart.spherePos.z) === index + 1;
+      if (reachedExit) break;
+    }
+    assert(reachedExit, `The kart reaches the exit of bend ${index}`);
+  }
 });
 
 test('kart contact separates the bodies and preserves the shove through grounded handling', () => {
@@ -68,7 +124,9 @@ test('kart contact separates the bodies and preserves the shove through grounded
   reference.drive(300, throttle);
   const { kart } = struck;
   const position = kart.spherePos.clone();
+  const body = kart.rigidBody!;
   const velocity = kart.sphereVel.clone();
+  assert.deepEqual(kart.sphereVel.toArray(), [...body.motionProperties.linearVelocity]);
 
   kart.applyKartContact({ deltaVx: 4, deltaVz: -7, yawImpulse: 1.75, separationX: 0.12, separationZ: -0.07 });
   assert.ok(Math.abs(kart.spherePos.x - position.x - 0.12) < 1e-6);
@@ -80,10 +138,11 @@ test('kart contact separates the bodies and preserves the shove through grounded
   const steering = { ...throttle, x: 1 };
   struck.drive(1, steering);
   reference.drive(1, steering);
-  assert.ok(kart.sphereVel.x - reference.kart.sphereVel.x > 3.7);
+  assert.ok(kart.sphereVel.x - reference.kart.sphereVel.x > 3.6);
   assert.ok(kart.sphereVel.z - reference.kart.sphereVel.z < -6.5);
   assert.ok(kart.container.rotation.y - reference.kart.container.rotation.y > 0.025);
-  assert.ok(Math.abs(kart.modelVelocity.x - kart.sphereVel.x) < 0.1);
+  assert.deepEqual(kart.sphereVel.toArray(), [...body.motionProperties.linearVelocity]);
+  assert.ok(kart.modelVelocity.x > 3.7 && kart.modelVelocity.x < 4.2, 'Separation does not inflate visible travel');
 });
 
 test('a centered rear bump adds forward speed without steering the kart', () => {
@@ -187,6 +246,27 @@ test('a short controlled drift pays the first turbo while remaining near the rac
   drive(1, throttle);
   assert.ok(kart.boostTime > 0);
   assert.ok(kart.nitro > reserve);
+});
+
+test('a trail-braked drift retains slip, allows countersteer and regains grip on release', () => {
+  const normal = kartOnFlatRoad();
+  const drifting = kartOnFlatRoad();
+  const unbraked = kartOnFlatRoad();
+  for (const fixture of [normal, drifting, unbraked]) fixture.drive(150, throttle);
+  normal.drive(30, { ...throttle, x: 1 });
+  for (const fixture of [drifting, unbraked]) fixture.drive(30, { ...throttle, x: 1, drift: true });
+  assert.ok(slipAngle(drifting.kart) > slipAngle(normal.kart) + 0.2);
+
+  drifting.drive(18, { ...throttle, x: -1, z: -0.45, drift: true });
+  unbraked.drive(18, { ...throttle, x: -1, drift: true });
+  assert(drifting.kart.drifting);
+  assert.ok(drifting.kart.angularSpeed > 0.5, 'Countersteer reverses the yaw response');
+  assert.ok(slipAngle(drifting.kart) > 0.4, 'Braking does not abruptly eliminate the slide');
+  assert.ok(drifting.kart.sphereVel.length() < unbraked.kart.sphereVel.length() - 2);
+
+  drifting.drive(36, throttle);
+  assert.equal(drifting.kart.drifting, false);
+  assert.ok(slipAngle(drifting.kart) < 0.15);
 });
 
 test('nitro spools, drains its reserve, then tapers into the normal pace', () => {

@@ -9,6 +9,6 @@ export function onlineGridPose(spawn: { position: [number, number, number]; angl
   const forwardZ = Math.cos(spawn.angle);
   const side = index % 2 === 0 ? -1.35 : 1.35;
   const back = index < 2 ? 3 : 7.2;
-  return [spawn.position[0] - forwardX * back + forwardZ * side, 0.5,
+  return [spawn.position[0] - forwardX * back + forwardZ * side, spawn.position[1],
     spawn.position[2] - forwardZ * back - forwardX * side];
 }

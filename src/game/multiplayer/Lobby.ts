@@ -1,6 +1,6 @@
 import { KART_ROSTER, type KartId } from '../racing/KartRoster';
 import type { KartContactEffect } from './KartContacts';
-import { MAX_PLAYERS, MAX_PLAYER_NAME_LENGTH, PLAYER_SLOTS, parseServerMessage, ROOM_CODE_PATTERN, type ClientMessage, type CourseId, type KartPose, type PlayerSlot, type RoomIdentity, type RoomSnapshot, type ServerMessage } from './protocol';
+import { MAX_PLAYERS, MAX_PLAYER_NAME_LENGTH, PLAYER_SLOTS, PRIVATE_RACE_LAPS, parseServerMessage, ROOM_CODE_PATTERN, type ClientMessage, type CourseId, type KartPose, type PlayerSlot, type RoomIdentity, type RoomSnapshot, type ServerMessage } from './protocol';
 
 interface RaceControls {
   app: HTMLElement;
@@ -92,7 +92,7 @@ export function mountRaceLobby(controls: RaceControls) {
   panel.setAttribute('aria-labelledby', 'room-title');
   panel.innerHTML = `
     <div class="overlay-card">
-      <p class="eyebrow">PRIVATE RACE · ONE LAP</p>
+      <p class="eyebrow">PRIVATE RACE · ${PRIVATE_RACE_LAPS} LAPS</p>
       <h2 id="room-title" tabindex="-1">Starting grid</h2>
       <p class="room-status" role="status"></p>
       <ol class="room-drivers" aria-label="Racers"></ol>
@@ -214,7 +214,7 @@ export function mountRaceLobby(controls: RaceControls) {
       const label = seat === slot ? (driver.name ? driver.name + ' (you)' : 'You') : driverName(driver);
       name.textContent = label + ' · ' + KART_ROSTER.find(k => k.id === driver.kart)?.name;
       state.textContent = result ? `#${result.place} · ${(result.timeMs / 1000).toFixed(2)} s` :
-        snapshot.phase !== 'lobby' ? 'Racing' : current?.ready ? 'Ready' : 'In lobby';
+        snapshot.phase !== 'lobby' ? `Lap ${Math.min((current?.completedLaps ?? 0) + 1, PRIVATE_RACE_LAPS)} / ${PRIVATE_RACE_LAPS}` : current?.ready ? 'Ready' : 'In lobby';
       li.classList.toggle('driver-ready', Boolean(result || current?.ready));
       li.append(name, state);
       return [li];
@@ -228,6 +228,10 @@ export function mountRaceLobby(controls: RaceControls) {
     if (previous && snapshot.round < previous.round) return;
     const newRound = snapshot.round !== previous?.round;
     room = snapshot;
+    if (snapshot.laps !== PRIVATE_RACE_LAPS) {
+      showEnd('Different race version', 'Refresh the game and ask the host to refresh before sharing a new invite.');
+      return;
+    }
     if (snapshot.course !== controls.course) {
       showEnd('Different circuit', 'Ask the host to copy a fresh invite link for this circuit.');
       return;
@@ -242,7 +246,7 @@ export function mountRaceLobby(controls: RaceControls) {
     if (snapshot.phase === 'finished') {
       drawDrivers(snapshot);
       if (newRound || previous?.phase !== 'finished') {
-        showEnd(snapshot.results[0]?.slot === slot ? 'You won!' : 'Race results', 'One lap complete.', true);
+        showEnd(snapshot.results[0]?.slot === slot ? 'You won!' : 'Race results', `${PRIVATE_RACE_LAPS} laps complete.`, true);
       }
       return;
     }
@@ -344,7 +348,7 @@ export function mountRaceLobby(controls: RaceControls) {
     }
     const name = nameInput.value.trim();
     try { localStorage.setItem(nameKey, name); } catch { /* Play without browser storage. */ }
-    const identity = name ? { name } : {};
+    const identity = name ? { name, laps: PRIVATE_RACE_LAPS } : { laps: PRIVATE_RACE_LAPS };
     const initial: InitialMessage = invitation === null ? { type: 'create', course: controls.course, kart: controls.getKart(), ...identity } :
       { type: 'join', roomCode: invitation, kart: controls.getKart(), ...identity };
     const handle = (msg: ServerMessage) => { if (token === generation) receive(msg); };
@@ -389,7 +393,7 @@ export function mountRaceLobby(controls: RaceControls) {
   updateEntry();
   return {
     sendPose(pose: KartPose) { if (joinedRace && room) transport?.send({ type: 'pose', seq: seq++, pose, round: room.round }); },
-    complete() { if (joinedRace && room) transport?.send({ type: 'finish', round: room.round }); },
+    reportLap(completedLaps: number) { if (joinedRace && room) transport?.send({ type: 'lap', completedLaps, round: room.round }); },
     leave,
     setAvailable(value: boolean) { available = value; updateEntry(); },
     setGarage(value: boolean) { inGarage = value; updateEntry(); },

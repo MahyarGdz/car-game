@@ -4,6 +4,7 @@ import {
   MAX_ROOM_DEPARTURES,
   MAX_ROOM_MESSAGE_SIZE,
   PLAYER_SLOTS,
+  PRIVATE_RACE_LAPS,
   RACE_PLACES,
   ROOM_CODE_PATTERN,
   parseClientMessage,
@@ -21,7 +22,7 @@ import {
 export const MAX_ROOM_CONNECTIONS = 256;
 const MAX_MESSAGES_PER_SECOND = 100;
 const LOBBY_TIMEOUT_MS = 20 * 60_000;
-const RACE_TIMEOUT_MS = 15 * 60_000;
+const RACE_TIMEOUT_MS = 30 * 60_000;
 const FINISHED_TIMEOUT_MS = 2 * 60_000;
 
 type RoomTransport = { send(message: ServerMessage): void; close(): void };
@@ -43,7 +44,7 @@ type Peer = {
   messagesInWindow: number;
 };
 
-type Player = RoomPlayer & { peer: Peer; lastPoseSequence: number };
+type Player = RoomPlayer & { peer: Peer; lastPoseSequence: number; completedLaps: number };
 
 type Room = {
   code: string;
@@ -107,9 +108,10 @@ export function createRoomAuthority({
     return {
       code: room.code,
       course: room.course,
+      laps: PRIVATE_RACE_LAPS,
       round: room.round,
       phase: room.phase,
-      players: room.players.map((player) => ({ ...identity(player), ready: player.ready })),
+      players: room.players.map((player) => ({ ...identity(player), ready: player.ready, completedLaps: player.completedLaps })),
       departures: room.departures.slice(),
       startAt: room.startAt,
       serverNow: now(),
@@ -190,7 +192,7 @@ export function createRoomAuthority({
   }
 
   function join(peer: Peer, room: Room, slot: PlayerSlot, kart: KartId, name?: string): void {
-    const player: Player = { peer, slot, kart, name, ready: false, lastPoseSequence: -1 };
+    const player: Player = { peer, slot, kart, name, ready: false, lastPoseSequence: -1, completedLaps: 0 };
     peer.member = { room, player };
     room.players.push(player);
     room.players.sort((a, b) => PLAYER_SLOTS.indexOf(a.slot) - PLAYER_SLOTS.indexOf(b.slot));
@@ -247,6 +249,7 @@ export function createRoomAuthority({
     for (const driver of room.players) {
       driver.ready = false;
       driver.lastPoseSequence = -1;
+      driver.completedLaps = 0;
     }
     expireAfter(room, LOBBY_TIMEOUT_MS);
     update(room);
@@ -274,6 +277,7 @@ export function createRoomAuthority({
     }
     if (message.type === 'create' || message.type === 'join') {
       if (peer.member) return error(peer, 'already-joined', 'Leave your current room first.');
+      if (message.laps !== PRIVATE_RACE_LAPS) return error(peer, 'room-unavailable', 'Refresh the game to play three-lap private races.');
       if (message.type === 'create') return create(peer, message.course, message.kart, message.name);
       const room = rooms.get(message.roomCode);
       if (!room) return error(peer, 'room-not-found', 'This room no longer exists.');
@@ -329,9 +333,13 @@ export function createRoomAuthority({
         }
         return;
       }
-      case 'finish':
+      case 'finish': // Older clients reported the first lap as a race finish.
+        return;
+      case 'lap':
         if (room.phase !== 'racing' || room.startAt === null) return;
-        if (hasFinished(room, player.slot)) return;
+        if (message.completedLaps !== player.completedLaps + 1) return;
+        player.completedLaps = message.completedLaps;
+        if (player.completedLaps < PRIVATE_RACE_LAPS) return update(room);
         room.contacts.remove(player.slot);
         room.results.push({ slot: player.slot, place: RACE_PLACES[room.results.length], timeMs: Math.max(0, time - room.startAt) });
         return updateStandings(room);

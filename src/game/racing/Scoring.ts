@@ -19,7 +19,7 @@ export class RaceScorer {
   combo = 1;
   bestScore: number;
 
-  constructor(cells: TrackCell[] | null, trackId: string | null, private readonly maxSpeed = MAX_PLAYER_SPEED, private readonly persistRecords = true) {
+  constructor(cells: TrackCell[] | null, trackId: string | null, private readonly maxSpeed = MAX_PLAYER_SPEED, private readonly persistRecords = true, private readonly scale = 1) {
     const route = cells ?? TRACK_CELLS;
     const finishIndex = Math.max(0, route.findIndex((cell) => cell[2] === 'track-finish'));
     this.cells = [...route.slice(finishIndex), ...route.slice(0, finishIndex)];
@@ -30,7 +30,7 @@ export class RaceScorer {
 
   /** Returns true when the driver first earns progress in the next road section. */
   update(delta: number, position: Point, velocity: Point): boolean {
-    const unit = CELL_RAW * GRID_SCALE;
+    const unit = CELL_RAW * GRID_SCALE * this.scale;
     const index = this.indices.get(`${Math.floor(position.x / unit)},${Math.floor(position.z / unit)}`) ?? null;
     if (!Number.isFinite(delta) || delta <= 0 || !Number.isFinite(position.x) || !Number.isFinite(position.z) || !Number.isFinite(velocity.x) || !Number.isFinite(velocity.z)) {
       this.breakCombo(); this.previous = null; this.previousIndex = null; return false;

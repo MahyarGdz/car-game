@@ -56,6 +56,17 @@ test('validates rematch round identifiers and reads older roundless room message
   assert.equal(parseServerMessage(JSON.stringify({ ...joined, room: { ...joined.room, round: 1.5 } })), null);
 });
 
+test('accepts Coast rooms and constrains lap reports to the current race length', () => {
+  const create = { type: 'create', course: 'coast', kart: 'pine' };
+  assert.deepEqual(parseClientMessage(JSON.stringify(create)), create);
+  const coast = { ...joined, room: { ...joined.room, course: 'coast' } };
+  assert.deepEqual(parseServerMessage(JSON.stringify(coast)), coast);
+  const lap = { type: 'lap', completedLaps: 3, round: 2 };
+  assert.deepEqual(parseClientMessage(JSON.stringify(lap)), lap);
+  assert.equal(parseClientMessage(JSON.stringify({ ...lap, completedLaps: 4 })), null);
+  assert.equal(parseClientMessage(JSON.stringify({ ...lap, round: undefined })), null);
+});
+
 test('normalizes optional names from clients', () => {
   const create = { type: 'create', course: 'forest', kart: 'pine' };
   assert.deepEqual(parseClientMessage(JSON.stringify({ ...create, name: '  Ari  ' })), { ...create, name: 'Ari' });

@@ -76,7 +76,7 @@ test('ember nitro reaches 300 km/h and braking promptly cancels it', () => {
   assert.equal(kart.nitroThrust, 0);
   drive(105, { ...throttle, z: -1 });
   assert.ok(kart.sphereVel.z * 3.6 < 40);
-  assert.ok(kart.spherePos.z - before < 80, 'a braking board at 100m leaves enough room');
+  assert.ok(kart.spherePos.z - before < 58, 'service brakes leave room to turn after slowing from 300 km/h');
 });
 
 test('continuous collision detects a narrow barrier at 300 km/h', () => {

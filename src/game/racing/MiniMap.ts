@@ -10,7 +10,7 @@ type Pixel = { x: number; y: number };
 type Marker = { anchor: Pixel; position: Pixel; slot: PlayerSlot | null; local: boolean };
 
 /** A uniform world-to-canvas projection; negative coordinates and narrow tracks are supported. */
-export function miniMapTransform(cells: TrackCell[] | null, width: number, height: number): (point: Point) => Pixel {
+export function miniMapTransform(cells: TrackCell[] | null, width: number, height: number, worldScale = 1): (point: Point) => Pixel {
   const track = cells?.length ? cells : TRACK_CELLS;
   const xs = track.map(([x]) => x); const zs = track.map(([, z]) => z);
   const minX = Math.min(...xs) * UNIT, maxX = (Math.max(...xs) + 1) * UNIT;
@@ -18,7 +18,7 @@ export function miniMapTransform(cells: TrackCell[] | null, width: number, heigh
   const scale = Math.min(Math.max(1, width - PADDING * 2) / (maxX - minX), Math.max(1, height - PADDING * 2) / (maxZ - minZ));
   const offsetX = (width - (maxX - minX) * scale) / 2;
   const offsetY = (height - (maxZ - minZ) * scale) / 2;
-  return ({ x, z }) => ({ x: offsetX + (x - minX) * scale, y: offsetY + (z - minZ) * scale });
+  return ({ x, z }) => ({ x: offsetX + (x / worldScale - minX) * scale, y: offsetY + (z / worldScale - minZ) * scale });
 }
 
 /** Road centreline per tile, derived from the same straight and quarter-circle geometry as Track. */
@@ -66,9 +66,10 @@ export class MiniMap {
   private width = 0;
   private height = 0;
   private ratio = 0;
+  private projectKart: (point: Point) => Pixel = () => ({ x: 0, y: 0 });
   private project: (point: Point) => Pixel = () => ({ x: 0, y: 0 });
 
-  constructor(private readonly canvas: HTMLCanvasElement, private readonly cells: TrackCell[] | null) {
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly cells: TrackCell[] | null, private readonly worldScale = 1, private readonly roadHalfWidth = ROAD_HALF_WIDTH) {
     const context = canvas.getContext('2d');
     this.base = canvas.ownerDocument.createElement('canvas');
     const baseContext = this.base.getContext('2d');
@@ -88,11 +89,12 @@ export class MiniMap {
     this.context.setTransform(ratio, 0, 0, ratio, 0, 0);
     this.baseContext.setTransform(ratio, 0, 0, ratio, 0, 0);
     this.project = miniMapTransform(this.cells, width, height);
+    this.projectKart = miniMapTransform(this.cells, width, height, this.worldScale);
     const context = this.baseContext;
     context.clearRect(0, 0, width, height);
     context.lineCap = 'round'; context.lineJoin = 'round';
     const origin = this.project({ x: 0, z: 0 }), unit = this.project({ x: UNIT, z: 0 });
-    const roadWidth = Math.max(2, Math.abs(unit.x - origin.x) * (ROAD_HALF_WIDTH * 2 / UNIT));
+    const roadWidth = Math.max(2, Math.abs(unit.x - origin.x) * (this.roadHalfWidth * 2 / UNIT));
     context.beginPath();
     for (const road of this.roads) {
       const first = this.project(road[0]); context.moveTo(first.x, first.y);
@@ -121,8 +123,8 @@ export class MiniMap {
     const context = this.context;
     context.clearRect(0, 0, this.width, this.height);
     context.drawImage(this.base, 0, 0, this.width, this.height);
-    const anchors = [{ point: this.project(local), slot: localSlot, local: true },
-      ...rivals.filter((rival) => rival.slot !== localSlot).map((rival) => ({ point: this.project(rival), slot: rival.slot, local: false }))];
+    const anchors = [{ point: this.projectKart(local), slot: localSlot, local: true },
+      ...rivals.filter((rival) => rival.slot !== localSlot).map((rival) => ({ point: this.projectKart(rival), slot: rival.slot, local: false }))];
     const markers = layoutMiniMapMarkers(anchors, this.width, this.height);
     for (const marker of markers) {
       const { anchor, position, slot } = marker;

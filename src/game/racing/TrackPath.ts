@@ -25,7 +25,7 @@ export class TrackPath {
   readonly boxRows: BoxRow[] = [];
   private readonly lookup = new Map<string, number>();
 
-  constructor(cells: TrackCell[] | null) {
+  constructor(cells: TrackCell[] | null, private readonly roadHalfWidth = ROAD_HALF_WIDTH) {
     const route = cells?.length ? cells : TRACK_CELLS;
     const finish = Math.max(0, route.findIndex((cell) => cell[2] === 'track-finish'));
     const ordered = [...route.slice(finish), ...route.slice(0, finish)];
@@ -61,7 +61,7 @@ export class TrackPath {
   /** Includes asphalt but excludes the shoulder inside a road tile's grid footprint. */
   isOnRoad(x: number, z: number): boolean {
     const index = this.indexAt(x, z);
-    return index !== null && isOnAsphalt(this.nodes[index].cell, x, z);
+    return index !== null && isOnAsphalt(this.nodes[index].cell, x, z, this.roadHalfWidth);
   }
 
   /** Continuous progress inside one lap: node index plus fraction from entry to exit edge. */
@@ -108,15 +108,15 @@ export class TrackPath {
         rampAt = midpoint;
         lastRampIndex = rampAt;
         const { center } = this.nodes[rampAt];
-        this.ramps.push({ x: center.x, z: center.z, heading, length: UNIT * 0.7, width: ROAD_HALF_WIDTH * 2, height: 1.5 });
+        this.ramps.push({ x: center.x, z: center.z, heading, length: UNIT * 0.7, width: this.roadHalfWidth * 2, height: 1.5 });
       }
       if (length >= 5 && start + 2 !== rampAt && !nearGrid(start + 2)) {
         const side = this.pads.length % 2 === 0 ? 1 : -1;
-        const point = this.waypoint(start + 2, side * ROAD_HALF_WIDTH * 0.4);
+        const point = this.waypoint(start + 2, side * this.roadHalfWidth * 0.4);
         this.pads.push({ ...point, heading, index: start + 2 });
       }
       if (length >= 3 && !nearGrid(start + 1)) {
-        this.boxRows.push({ index: start + 1, points: [-1.5, -0.5, 0.5, 1.5].map((lane) => this.waypoint(start + 1, lane * ROAD_HALF_WIDTH * 0.42)) });
+        this.boxRows.push({ index: start + 1, points: [-1.5, -0.5, 0.5, 1.5].map((lane) => this.waypoint(start + 1, lane * this.roadHalfWidth * 0.42)) });
       }
     }
   }

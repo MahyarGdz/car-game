@@ -1,6 +1,6 @@
 import { MotionQuality, MotionType, box, rigidBody, sphere, type ContactManifold, type RigidBody, type World } from 'crashcat';
 import * as THREE from 'three';
-import { ROAD_Y, TRACK_CELLS, forEachRoadBarrier, type TrackCell } from './Track';
+import { ROAD_Y, TRACK_CELLS, forEachRoadBarrier, type RoadProfile, type TrackCell } from './Track';
 import { GROUND_Y, type TrackPath } from './TrackPath';
 
 type PhysicsWorld = World & { _OL_MOVING: number; _OL_STATIC: number };
@@ -21,18 +21,18 @@ export function raceImpactSpeed(bodyA: RigidBody, bodyB: RigidBody, manifold: Co
 }
 
 /** Installs a collision box for every visible crash rail. */
-export function buildWallColliders(world: PhysicsWorld, customCells: TrackCell[] | null): void {
+export function buildWallColliders(world: PhysicsWorld, customCells: TrackCell[] | null, scale = 1, profile?: RoadProfile): void {
   forEachRoadBarrier(customCells ?? TRACK_CELLS, ({ x, z, yaw, width, height, length }) => {
     rigidBody.create(world, {
-      shape: box.create({ halfExtents: [width / 2, height / 2, length / 2] }),
+      shape: box.create({ halfExtents: [scale * width / 2, height / 2, scale * length / 2] }),
       motionType: MotionType.STATIC,
       objectLayer: world._OL_STATIC,
-      position: [x, ROAD_Y + height / 2, z],
+      position: [scale * x, ROAD_Y + height / 2, scale * z],
       quaternion: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)],
       friction: 0,
       restitution: 0.1,
     });
-  });
+  }, profile);
 }
 
 const RAMP_THICKNESS = 0.4;

@@ -39,6 +39,8 @@ export function routeToCells(route: string): TrackCell[] {
 export const DEFAULT_ROUTE = 'N8 W4 N3 W6 S4 W5 N3 W4 S13 E4 S5 E5 N4 E4 S3 E6 N7';
 export const TRACK_CELLS: TrackCell[] = routeToCells(DEFAULT_ROUTE);
 
+export const FOREST_COURSE_SCALE = 2.2;
+export const FOREST_TRACK_ID = 'pine-forest-sweep-v2';
 export const DEFAULT_TRACK_ID = 'pine-kart-circuit-v1';
 export const SPEEDWAY_TRACK_ID = 'pine-speedway-v1';
 export const SPEEDWAY_CELLS: TrackCell[] = routeToCells('N60 W6 S70 E6 N10');
@@ -47,11 +49,22 @@ const roadUnit = CELL_RAW * GRID_SCALE;
 export const ROAD_HALF_WIDTH = (CELL_RAW / 2 - 1.1) * GRID_SCALE;
 export const ROAD_Y = -0.115;
 const CURVE_RADIUS = roadUnit / 2;
-const ASPHALT_INNER_RADIUS = CURVE_RADIUS - ROAD_HALF_WIDTH;
-const ASPHALT_OUTER_RADIUS = CURVE_RADIUS + ROAD_HALF_WIDTH;
 const RAIL_OFFSET = (CELL_RAW / 2 - 0.25) * GRID_SCALE;
 const RAIL_THICKNESS = 0.5 * GRID_SCALE;
 const RAIL_HEIGHT = 0.9;
+
+export type RoadProfile = { halfWidth: number; railOffset: number; railThickness: number; innerRailSegments: number; insideShoulder: number };
+const DEFAULT_ROAD_PROFILE: RoadProfile = {
+  halfWidth: ROAD_HALF_WIDTH, railOffset: RAIL_OFFSET, railThickness: RAIL_THICKNESS, innerRailSegments: 4, insideShoulder: 0,
+};
+/** Local dimensions for a 14.8 m paved road inside the stretched Forest Circuit. */
+export const FOREST_ROAD_PROFILE: RoadProfile = {
+  halfWidth: 7.4 / FOREST_COURSE_SCALE,
+  railOffset: 9.1 / FOREST_COURSE_SCALE,
+  railThickness: 0.72 / FOREST_COURSE_SCALE,
+  innerRailSegments: 8,
+  insideShoulder: 1.5,
+};
 
 const BRAKING_DISTANCES = [250, 200, 150, 100, 50] as const;
 const DIGIT_STROKES = ['abcedf', 'bc', 'abged', 'abgcd', 'fgbc', 'afgcd', 'afgecd', 'abc', 'abcdefg', 'abcdfg'];
@@ -86,7 +99,7 @@ function distanceGlyph(distance: number): THREE.ShapeGeometry {
   return new THREE.ShapeGeometry(rectangles);
 }
 
-function buildSpeedwayBrakingBoards(scene: THREE.Scene, cells: TrackCell[]): void {
+function buildSpeedwayBrakingBoards(scene: THREE.Object3D, cells: TrackCell[]): void {
   const group = new THREE.Group();
   group.name = 'speedway-braking-boards';
   const width = 4.65;
@@ -152,16 +165,16 @@ function buildSpeedwayBrakingBoards(scene: THREE.Scene, cells: TrackCell[]): voi
 }
 
 /** Evaluates the same quarter circle or straight surface used to draw the asphalt. */
-export function isOnAsphalt([gridX, gridZ, kind, orientation]: TrackCell, x: number, z: number): boolean {
+export function isOnAsphalt([gridX, gridZ, kind, orientation]: TrackCell, x: number, z: number, halfWidth = ROAD_HALF_WIDTH): boolean {
   const radians = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
   const dx = x - (gridX + 0.5) * roadUnit;
   const dz = z - (gridZ + 0.5) * roadUnit;
   const localX = dx * Math.cos(radians) - dz * Math.sin(radians);
-  if (kind !== 'track-corner') return Math.abs(localX) <= ROAD_HALF_WIDTH;
+  if (kind !== 'track-corner') return Math.abs(localX) <= halfWidth;
 
   const localZ = dx * Math.sin(radians) + dz * Math.cos(radians);
   const radius = Math.hypot(localX + CURVE_RADIUS, localZ - CURVE_RADIUS);
-  return radius >= ASPHALT_INNER_RADIUS && radius <= ASPHALT_OUTER_RADIUS;
+  return radius >= CURVE_RADIUS - halfWidth && radius <= CURVE_RADIUS + halfWidth;
 }
 
 type RoadBarrier = {
@@ -169,7 +182,8 @@ type RoadBarrier = {
 };
 
 /** Every visible barrier has a collider using its dimensions and its orientation. */
-export function forEachRoadBarrier(cells: TrackCell[], visit: (barrier: RoadBarrier) => void): void {
+export function forEachRoadBarrier(cells: TrackCell[], visit: (barrier: RoadBarrier) => void, profile = DEFAULT_ROAD_PROFILE): void {
+  const { railOffset, railThickness, innerRailSegments } = profile;
   for (const [gridX, gridZ, kind, orientation] of cells) {
     if (kind === 'track-bump') continue;
     const yaw = THREE.MathUtils.degToRad(ORIENT_DEG[orientation]);
@@ -181,21 +195,21 @@ export function forEachRoadBarrier(cells: TrackCell[], visit: (barrier: RoadBarr
       visit({
         x: centerX + localX * cosine + localZ * sine,
         z: centerZ - localX * sine + localZ * cosine,
-        yaw: yaw + rotation, length, width: RAIL_THICKNESS, height: RAIL_HEIGHT,
+        yaw: yaw + rotation, length, width: railThickness, height: RAIL_HEIGHT,
         corner: kind === 'track-corner', stripe,
       });
     };
 
     if (kind !== 'track-corner') {
-      for (const side of [-1, 1]) add(side * RAIL_OFFSET, 0, 0, roadUnit, false);
+      for (const side of [-1, 1]) add(side * railOffset, 0, 0, roadUnit, false);
       continue;
     }
 
     for (const side of [-1, 1]) {
-      const radius = CURVE_RADIUS + side * RAIL_OFFSET;
-      const segments = side > 0 ? 12 : 4;
+      const radius = CURVE_RADIUS + side * railOffset;
+      const segments = side > 0 ? 12 : innerRailSegments;
       const step = Math.PI / (segments * 2);
-      const length = 2 * (radius + RAIL_THICKNESS / 2) * Math.tan(step / 2);
+      const length = 2 * (radius + railThickness / 2) * Math.tan(step / 2);
       for (let index = 0; index < segments; index += 1) {
         const angle = (index + 0.5) * step;
         add(-CURVE_RADIUS + Math.cos(angle) * radius, CURVE_RADIUS - Math.sin(angle) * radius, angle, length, index % 2 === 0);
@@ -204,7 +218,9 @@ export function forEachRoadBarrier(cells: TrackCell[], visit: (barrier: RoadBarr
   }
 }
 
-export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: TrackCell[] | null, theme: 'forest' | 'speedway' = 'forest'): (elapsed: number, reducedMotion: boolean) => void {
+export function buildTrack(
+  scene: THREE.Object3D, models: ModelMap, customCells: TrackCell[] | null, theme: 'forest' | 'speedway' = 'forest', profile = DEFAULT_ROAD_PROFILE,
+): (elapsed: number, reducedMotion: boolean) => void {
   const speedway = theme === 'speedway';
   const trackGroup = new THREE.Group();
   trackGroup.position.y = -0.5;
@@ -231,19 +247,22 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     if (!matrices) { matrices = []; byMaterial.set(material, matrices); }
     matrices.push(matrix);
   };
-  const edge = ROAD_HALF_WIDTH;
-  const apronHalfWidth = RAIL_OFFSET - RAIL_THICKNESS / 2;
+  const edge = profile.halfWidth;
+  const apronHalfWidth = profile.railOffset - profile.railThickness / 2;
   const roadGeometry = new THREE.PlaneGeometry(edge * 2, roadUnit);
   const apronGeometry = new THREE.PlaneGeometry(apronHalfWidth * 2, roadUnit);
   const edgeGeometry = new THREE.PlaneGeometry(0.12, roadUnit);
   const speedwayDash = speedway ? new THREE.PlaneGeometry(0.16, 3.8) : null;
   const curbGeometry = new THREE.PlaneGeometry(0.48, roadUnit / 8);
   const shoulderGeometry = new THREE.PlaneGeometry(2.2, roadUnit);
-  const arcInner = ASPHALT_INNER_RADIUS;
-  const arcOuter = ASPHALT_OUTER_RADIUS;
+  const arcInner = CURVE_RADIUS - edge;
+  const arcOuter = CURVE_RADIUS + edge;
   const arcRoad = new THREE.RingGeometry(arcInner, arcOuter, 32, 1, 0, Math.PI / 2);
   const arcApron = new THREE.RingGeometry(CURVE_RADIUS - apronHalfWidth, CURVE_RADIUS + apronHalfWidth, 32, 1, 0, Math.PI / 2);
   const arcShoulder = new THREE.RingGeometry(CURVE_RADIUS + apronHalfWidth, CURVE_RADIUS + apronHalfWidth + 2.4, 32, 1, 0, Math.PI / 2);
+  const innerShoulder = profile.insideShoulder > 0
+    ? new THREE.RingGeometry(Math.max(0, CURVE_RADIUS - apronHalfWidth - profile.insideShoulder), CURVE_RADIUS - apronHalfWidth, 32, 1, 0, Math.PI / 2)
+    : null;
   const arcEdges = [arcInner, arcOuter].map((radius) => new THREE.RingGeometry(radius - 0.06, radius + 0.06, 32, 1, 0, Math.PI / 2));
   const arcCurbs = [arcInner - 0.32, arcOuter + 0.32].map((radius) => {
     return [0, 1].map((stripe) => {
@@ -278,6 +297,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
       arc(arcApron, apron, 0);
       arc(arcRoad, asphalt, 0.009);
       arc(arcShoulder, gravel, 0);
+      if (innerShoulder) arc(innerShoulder, gravel, 0);
       for (const geometry of arcEdges) arc(geometry, paint, 0.014);
       for (const row of arcCurbs) row.forEach((geometry, index) => arc(geometry, curbMaterials[index], 0.012));
     } else {
@@ -331,7 +351,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     const baseHeight = height - capHeight;
     block(railBase, ROAD_Y + baseHeight / 2, baseHeight, width);
     block(corner ? (stripe ? curbRed : paint) : rails, ROAD_Y + baseHeight + capHeight / 2, capHeight, width);
-  });
+  }, profile);
   instanceDummy.scale.setScalar(1);
   for (const [geometry, materials] of surfaceInstances) {
     for (const [material, matrices] of materials) {
@@ -496,7 +516,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     corner.position.set((gridX + 0.5) * roadUnit, 0, (gridZ + 0.5) * roadUnit);
     corner.rotation.y = radians;
     const sign = new THREE.Group();
-    const signRadius = (CURVE_RADIUS + RAIL_OFFSET + 0.5) * Math.SQRT1_2;
+    const signRadius = (CURVE_RADIUS + profile.railOffset + 0.5) * Math.SQRT1_2;
     sign.position.set(-CURVE_RADIUS + signRadius, 1.35, CURVE_RADIUS - signRadius);
     const previous = cells[(index + cells.length - 1) % cells.length];
     const next = cells[(index + 1) % cells.length];
@@ -546,7 +566,7 @@ export function buildTrack(scene: THREE.Scene, models: ModelMap, customCells: Tr
     gate.rotation.y = THREE.MathUtils.degToRad(ORIENT_DEG[finish[3]]);
     const beamMaterial = new THREE.MeshStandardMaterial({ color: 0x193b43, roughness: 0.65 });
     const postGeometry = new THREE.BoxGeometry(0.3, 3.8, 0.3);
-    const span = RAIL_OFFSET + 0.26;
+    const span = profile.railOffset + 0.26;
     for (const side of [-1, 1]) { const post = new THREE.Mesh(postGeometry, beamMaterial); post.position.set(side * span, 1.9, 0); gate.add(post); }
     const banner = new THREE.Mesh(new THREE.BoxGeometry(span * 2 + 0.28, 0.76, 0.25), beamMaterial); banner.position.y = 3.45; gate.add(banner);
     const checkerWidth = span / 8;
@@ -619,15 +639,15 @@ export function decodeCells(value: string): TrackCell[] {
   return cells;
 }
 
-export function computeSpawnPosition(cells: TrackCell[] | null): { position: [number, number, number]; angle: number } {
+export function computeSpawnPosition(cells: TrackCell[] | null, scale = 1): { position: [number, number, number]; angle: number } {
   const finish = (cells ?? TRACK_CELLS).find((cell) => cell[2] === 'track-finish') ?? TRACK_CELLS[0];
   const angle = THREE.MathUtils.degToRad(ORIENT_DEG[finish[3]]);
-  return { position: [(finish[0] + 0.5) * CELL_RAW * GRID_SCALE, 0.5, (finish[1] + 0.5) * CELL_RAW * GRID_SCALE], angle };
+  return { position: [(finish[0] + 0.5) * CELL_RAW * GRID_SCALE * scale, 0.5, (finish[1] + 0.5) * CELL_RAW * GRID_SCALE * scale], angle };
 }
 
-export function computeTrackBounds(cells: TrackCell[] | null): { centerX: number; centerZ: number; halfWidth: number; halfDepth: number } {
+export function computeTrackBounds(cells: TrackCell[] | null, scale = 1): { centerX: number; centerZ: number; halfWidth: number; halfDepth: number } {
   const list = cells?.length ? cells : TRACK_CELLS;
-  const xs = list.map((cell) => cell[0]); const zs = list.map((cell) => cell[1]); const unit = CELL_RAW * GRID_SCALE;
+  const xs = list.map((cell) => cell[0]); const zs = list.map((cell) => cell[1]); const unit = CELL_RAW * GRID_SCALE * scale;
   const minX = Math.min(...xs); const maxX = Math.max(...xs); const minZ = Math.min(...zs); const maxZ = Math.max(...zs);
   return { centerX: (minX + maxX + 1) * unit / 2, centerZ: (minZ + maxZ + 1) * unit / 2, halfWidth: (maxX - minX + 3) * unit / 2, halfDepth: (maxZ - minZ + 3) * unit / 2 };
 }

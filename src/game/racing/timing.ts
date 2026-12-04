@@ -27,19 +27,19 @@ export class LapTracker {
   best: number | null;
   last: number | null = null;
 
-  constructor(cells: TrackCell[] | null, trackId: string | null, private readonly persistRecords = true) {
+  constructor(cells: TrackCell[] | null, trackId: string | null, private readonly persistRecords = true, private readonly scale = 1) {
     const track = cells ?? TRACK_CELLS; const finishCell = track.find((cell) => cell[2] === 'track-finish') ?? track[0];
     this.required = new Set(track.filter((cell) => cell[2] !== 'track-finish').map(([x, z]) => `${x},${z}`));
     const angle = THREE.MathUtils.degToRad({ 0: 0, 10: 180, 16: 90, 22: 270 }[finishCell[3]]);
-    this.finish = new THREE.Vector3((finishCell[0] + 0.5) * CELL_RAW * GRID_SCALE, 0, (finishCell[1] + 0.5) * CELL_RAW * GRID_SCALE);
+    this.finish = new THREE.Vector3((finishCell[0] + 0.5) * CELL_RAW * GRID_SCALE * scale, 0, (finishCell[1] + 0.5) * CELL_RAW * GRID_SCALE * scale);
     this.forward = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle)); this.right = new THREE.Vector3(this.forward.z, 0, -this.forward.x);
-    this.storageKey = `brickline.bestLap.${trackId ?? DEFAULT_TRACK_ID}`; this.best = this.loadBest();
+    this.storageKey = `brickline.bestLap.${trackId ?? DEFAULT_TRACK_ID}`; this.best = persistRecords ? this.loadBest() : null;
   }
 
   update(delta: number, position: THREE.Vector3, hasInput: boolean): boolean {
     if (!this.started && !hasInput) return false;
     this.started = true; this.elapsed += delta;
-    const unit = CELL_RAW * GRID_SCALE; const cell = `${Math.floor(position.x / unit)},${Math.floor(position.z / unit)}`; if (this.required.has(cell)) this.visited.add(cell);
+    const unit = CELL_RAW * GRID_SCALE * this.scale; const cell = `${Math.floor(position.x / unit)},${Math.floor(position.z / unit)}`; if (this.required.has(cell)) this.visited.add(cell);
     const relative = position.clone().sub(this.finish); const forward = relative.dot(this.forward); const lateral = Math.abs(relative.dot(this.right));
     const crossed = this.previousForward !== null && isForwardFinishCrossing(this.previousForward < 0, forward, lateral, unit, forward - this.previousForward);
     this.previousForward = forward;
@@ -49,6 +49,7 @@ export class LapTracker {
   }
 
   get current(): number { return this.elapsed; }
+  get completedLaps(): number { return this.lap - 1; }
   private loadBest(): number | null { try { const value = Number(localStorage.getItem(this.storageKey)); return Number.isFinite(value) && value > 0 ? value : null; } catch { return null; } }
   private saveBest(): void { if (!this.persistRecords) return; try { if (this.best !== null) localStorage.setItem(this.storageKey, String(this.best)); } catch { /* storage is optional */ } }
 }

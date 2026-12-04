@@ -7,7 +7,6 @@ import { DEFAULT_KART_ID, type KartId } from './KartRoster';
 /** Pace is expressed in drive units; the rigid body travels in metres per second. */
 export const BASE_TOP_SPEED = 2.12;
 export const MAX_BOOST = 3.1;
-const ORIGINAL_TOP_SPEED = 1.5;
 const BOOST_DRIVE_SCALE = 0.26;
 const MAX_BOOST_DRIVE = 0.65;
 const NITRO_BOOST_DRIVE = 0.57;
@@ -26,6 +25,9 @@ const GROUND_CLEARANCE = 0.15;
 const SHIFT_DWELL = 0.7;
 const TIRE_RADIUS = 0.355;
 const WHEEL_SPEED_PER_DRIVE_UNIT = ROAD_SPEED_PER_DRIVE_UNIT;
+const REVERSE_ENTRY_SPEED = 0.55;
+const BRAKE_DECELERATION = 14;
+const MAX_LATERAL_ACCELERATION = 18;
 
 const KART_TUNING: Record<KartId, { topSpeed: number; acceleration: number; steering: number }> = {
   pine: { topSpeed: BASE_TOP_SPEED, acceleration: 0.58, steering: 1 },
@@ -254,14 +256,7 @@ export class Vehicle {
       this.prevModelPos.x += separationX;
       this.prevModelPos.z += separationZ;
     }
-    if (deltaVx !== 0 || deltaVz !== 0) {
-      rigidBody.addLinearVelocity(world, body, [deltaVx, 0, deltaVz]);
-      if (body.shape.type === ShapeType.SPHERE) {
-        // Keep the sphere rolling with its new momentum so ground friction doesn't cancel the shove.
-        rigidBody.addAngularVelocity(world, body, [deltaVz / body.shape.radius, 0, -deltaVx / body.shape.radius]);
-      }
-      this.sphereVel.set(...body.motionProperties.linearVelocity);
-    }
+    this.addRollingVelocity(world, body, deltaVx, deltaVz);
     // The rolling body has no steering heading. The normal steering response damps this yaw over time.
     this.angularSpeed += yawImpulse;
   }
@@ -287,6 +282,8 @@ export class Vehicle {
     this.updateAir(delta);
     if (body) this.sphereVel.set(...body.motionProperties.linearVelocity);
     const roadSpeed = body ? this.sphereVel.dot(this.forward) : this.linearSpeed * WHEEL_SPEED_PER_DRIVE_UNIT;
+    const planarSpeed = body ? Math.hypot(this.sphereVel.x, this.sphereVel.z) : Math.abs(roadSpeed);
+    const braking = this.inputZ < 0 && roadSpeed > REVERSE_ENTRY_SPEED;
     const driftHeld = input.drift === true;
     this.updateDrift(delta, roadSpeed, driftHeld);
     const hop = driftHeld && !this.driftHeld && !stunned && !this.airborne && roadSpeed >= DRIFT_ENTRY_SPEED;
@@ -297,16 +294,20 @@ export class Vehicle {
     }
     if (stunned || this.inputZ < 0) this.cancelBoost();
     else this.updateNitro(delta, input.nitro === true, roadSpeed);
-    this.updateHeading(delta, roadSpeed);
-    this.updateMotor(delta, stunned);
+    this.updateHeading(delta, roadSpeed, planarSpeed);
+    this.updateMotor(delta, stunned, braking);
 
     if (body && world) {
       // Drive the sphere through torque so surface contact and momentum determine its actual travel.
       this.right.set(1, 0, 0).applyQuaternion(this.container.quaternion).setY(0).normalize();
+      if (!this.airborne && !stunned) this.applyTireGrip(world, body, delta, braking);
       const angular = body.motionProperties.angularVelocity;
       const drive = (this.linearSpeed - this.boostDrag(roadSpeed)) * 100 * delta;
       rigidBody.setAngularVelocity(world, body, [angular[0] + this.right.x * drive, angular[1], angular[2] + this.right.z * drive]);
-      if (hop) rigidBody.setLinearVelocity(world, body, [this.sphereVel.x, HOP_SPEED, this.sphereVel.z]);
+      if (hop) {
+        rigidBody.setLinearVelocity(world, body, [this.sphereVel.x, HOP_SPEED, this.sphereVel.z]);
+        this.sphereVel.y = HOP_SPEED;
+      }
       if (this.spherePos.y < -10) { this.reset(); return; }
     }
     const suspensionSpeed = this.linearSpeed / (this.speedway ? SPEEDWAY_PACE : 1);
@@ -351,16 +352,41 @@ export class Vehicle {
     return Math.min(this.speedway ? 1.8 : 0.65, overspeed * 0.19);
   }
 
-  private updateHeading(delta: number, roadSpeed: number): void {
-    const direction = Math.sign(this.linearSpeed) || Math.sign(this.inputZ) || 1;
-    const tune = KART_TUNING[this.kartId];
-    const steeringSpeed = this.linearSpeed > 0 ? this.linearSpeed * ORIGINAL_TOP_SPEED / this.topSpeed : -this.linearSpeed;
-    const grip = THREE.MathUtils.clamp(steeringSpeed, 0.2, 1);
-    const steer = this.drifting ? this.driftDir * 0.24 + this.inputX * 0.76 : this.inputX;
-    let targetYaw = -steer * grip * 4 * tune.steering * direction;
-    if (this.speedway) {
-      targetYaw *= 1 - 0.72 * THREE.MathUtils.smoothstep(Math.abs(roadSpeed), 18, 60);
+  private addRollingVelocity(world: PhysicsWorld, body: RigidBody, deltaVx: number, deltaVz: number): void {
+    if (deltaVx === 0 && deltaVz === 0) return;
+    rigidBody.addLinearVelocity(world, body, [deltaVx, 0, deltaVz]);
+    if (body.shape.type === ShapeType.SPHERE) {
+      // Match chassis speed and rolling speed so the ground doesn't immediately undo the adjustment.
+      rigidBody.addAngularVelocity(world, body, [deltaVz / body.shape.radius, 0, -deltaVx / body.shape.radius]);
     }
+    this.sphereVel.set(...body.motionProperties.linearVelocity);
+  }
+
+  private applyTireGrip(world: PhysicsWorld, body: RigidBody, delta: number, braking: boolean): void {
+    const roadSpeed = this.sphereVel.dot(this.forward);
+    const lateralSpeed = this.sphereVel.dot(this.right);
+    const surfaceGrip = this.offRoad ? 0.6 : 1;
+    const brakePressure = braking ? Math.abs(this.inputZ) : 0;
+    const speedwayBrake = this.speedway ? THREE.MathUtils.smoothstep(roadSpeed, 18, 60) * 10 : 0;
+    const brakeForce = (BRAKE_DECELERATION + speedwayBrake) * surfaceGrip * (this.drifting ? 0.65 : 1);
+    const forwardChange = -Math.min(Math.max(0, roadSpeed), brakePressure * brakeForce * delta);
+
+    const lateralLimit = MAX_LATERAL_ACCELERATION * surfaceGrip * (this.drifting ? 0.25 : 1) * (1 - 0.2 * brakePressure) * delta;
+    const lateralRate = this.drifting ? 1.6 : 5;
+    const lateralChange = THREE.MathUtils.clamp(-lateralSpeed * (1 - Math.exp(-lateralRate * delta)), -lateralLimit, lateralLimit);
+    this.addRollingVelocity(world, body, this.forward.x * forwardChange + this.right.x * lateralChange,
+      this.forward.z * forwardChange + this.right.z * lateralChange);
+  }
+
+  private updateHeading(delta: number, roadSpeed: number, planarSpeed: number): void {
+    const direction = Math.abs(roadSpeed) > REVERSE_ENTRY_SPEED ? Math.sign(roadSpeed) : Math.sign(this.inputZ) || Math.sign(this.linearSpeed) || 1;
+    const tune = KART_TUNING[this.kartId];
+    const movingGrip = THREE.MathUtils.smoothstep(planarSpeed, 0.15, 8);
+    const highSpeedSteer = this.speedway
+      ? 1 - 0.8 * THREE.MathUtils.smoothstep(planarSpeed, 15, 62)
+      : 1 - 0.34 * THREE.MathUtils.smoothstep(planarSpeed, 10, 26);
+    const steer = this.drifting ? this.driftDir * 0.22 + this.inputX * 0.78 : this.inputX;
+    let targetYaw = -steer * movingGrip * highSpeedSteer * 3.5 * tune.steering * direction;
     if (this.drifting) {
       targetYaw *= 1.18;
       const lateral = this.sphereVel.x * this.forward.z - this.sphereVel.z * this.forward.x;
@@ -368,17 +394,17 @@ export class Vehicle {
       // Limit turning farther away from the kart's movement, while preserving countersteer.
       if (targetYaw * slipAngle < 0) targetYaw *= 1 - THREE.MathUtils.smoothstep(Math.abs(slipAngle), 0.35, 0.9);
     }
-    this.angularSpeed = THREE.MathUtils.lerp(this.angularSpeed, targetYaw, delta * 4);
+    this.angularSpeed = THREE.MathUtils.damp(this.angularSpeed, targetYaw, 4, delta);
     this.container.rotateY(this.angularSpeed * delta);
     this.forward.set(0, 0, 1).applyQuaternion(this.container.quaternion);
   }
 
-  private updateMotor(delta: number, stunned: boolean): void {
+  private updateMotor(delta: number, stunned: boolean, braking: boolean): void {
     const throttle = this.inputZ;
     const surfacePace = this.offRoad ? 0.6 : 1;
     const tune = KART_TUNING[this.kartId];
     const top = this.topSpeed * this.speedScale * surfacePace;
-    if (stunned || (throttle < 0 && this.linearSpeed > 0.01)) {
+    if (stunned || braking) {
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, 0, delta * 8);
     } else if (throttle < 0) {
       this.linearSpeed = THREE.MathUtils.lerp(this.linearSpeed, throttle / 2, delta * 2);
@@ -399,7 +425,7 @@ export class Vehicle {
     const revSpeed = THREE.MathUtils.clamp(wheelSpeed, roadSpeed - 1.2, roadSpeed + 1.2);
     const throttle = boosting ? Math.max(0.75, this.inputZ) : this.inputZ;
     this.shiftCooldown = Math.max(0, this.shiftCooldown - delta);
-    if (this.shiftCooldown === 0 || Math.abs(roadSpeed) < 0.25) {
+    if (this.shiftCooldown === 0 || Math.abs(roadSpeed) < REVERSE_ENTRY_SPEED) {
       const nextGear = automaticGear(this.gear, roadSpeed, throttle, finalDrive);
       if (nextGear !== this.gear) { this.gear = nextGear; this.shiftCooldown = SHIFT_DWELL; }
     }
